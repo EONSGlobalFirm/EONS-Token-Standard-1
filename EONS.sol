@@ -1,15 +1,14 @@
-//
+// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
-// Copyright (c) 2026 Katascha White
-// All Rights Reserved.
+
 /**
  * @title ETS-1 — EONS Token Standard 1 is a Fungible Token Standard With Customizable Actions
  * @author Katascha White (Katascha.White@outlook.com) @dev yahoo handle since 2003
  *EONS GLOBAL FIRM CONTRACT
  * @notice
  * Standard for the EONS (E) token-Powered by ETS-1
- *Copyright 2026
- *
+ *Copyright (c) 2026 Katascha White
+ * All Rights Reserved
  * Features:
  * - Fixed supply of 100 billion E
  * - Entire supply created during deployment
@@ -17,9 +16,12 @@ pragma solidity ^0.8.34;
  * - Transferable Ownership with acceptance
  * - No minting after deployment
  * - Owner/controller identification
- * - Emergency Global pause mechanism
- * - Circuit breaker (auto-pause on large or rate-limited transfers)access for all token holders
+ * - Emergency global pause mechanism
+ * - Global circuit breaker with automatic pause on configured transfer thresholds
  * - Customizable action registry
+ * - Clear transaction cancellation when an operation cannot complete
+ * - Exact native-currency purchase payments
+ * - No purchase refund balances or refund claims
  */
 
 interface IETS1 {
@@ -44,8 +46,9 @@ interface IETS1PriceFeed {
 }
 
 contract ETS1 {
-    // Compact replacement for long revert strings; conditions and control flow are unchanged.
-    error ETS1Error();
+    // Failed operations use a clearly named cancellation error.
+    /// @notice Cancels an operation when a required condition is not met.
+    error CancelTransaction();
 
     /*
      * ETS-1 (EONS Token Standard 1)
@@ -71,6 +74,7 @@ contract ETS1 {
      * - Native Coin Purchases
      * - All purchase proceeds belong to the contract owner
      * - Purchase History
+     * - Exact native-currency payments; failed purchases are cancelled
      *
      * GOVERNANCE
      * - Ownership Acceptance
@@ -110,19 +114,19 @@ contract ETS1 {
     address public pendingOwner;
 
     modifier onlyOwner() {
-        if (!(msg.sender == _owner)) revert ETS1Error();
+        if (msg.sender != _owner) revert CancelTransaction();
         _;
     }
 
     modifier notPaused() {
-        if (!(!paused)) revert ETS1Error();
+        if (paused) revert CancelTransaction();
         _;
     }
 
     // Reject state-changing calls from addresses marked by the owner.
     // This is address-based blocking, not automatic bot detection.
     modifier notBlockedCaller() {
-        if (!(!_blocked[msg.sender])) revert ETS1Error();
+        if (_blocked[msg.sender]) revert CancelTransaction();
         _;
     }
 
@@ -139,9 +143,9 @@ contract ETS1 {
             activity.calls = 0;
         }
 
-        if (!(activity.calls < BOT_MAX_CALLS_PER_WINDOW)) revert ETS1Error();
+        if (activity.calls >= BOT_MAX_CALLS_PER_WINDOW) revert CancelTransaction();
 
-        activity.calls += 1;
+        unchecked { ++activity.calls; }
         _;
     }
 
@@ -158,14 +162,15 @@ contract ETS1 {
             return (block.timestamp, 0, BOT_MAX_CALLS_PER_WINDOW);
         }
 
-        uint256 remaining = BOT_MAX_CALLS_PER_WINDOW - activity.calls;
+        uint256 remaining;
+        unchecked { remaining = BOT_MAX_CALLS_PER_WINDOW - activity.calls; }
         return (activity.windowStart, activity.calls, remaining);
     }
 
     uint256 private _entered = 1;
 
     modifier nonReentrant() {
-        if (!(_entered == 1)) revert ETS1Error();
+        if (_entered != 1) revert CancelTransaction();
         _entered = 2;
         _;
         _entered = 1;
@@ -204,7 +209,6 @@ contract ETS1 {
 
     mapping(address => BotActivity) private _botActivity;
 
-    event BotActivityThrottled(address indexed account, uint256 windowStart, uint256 calls);
     event AddressBlocked(address indexed account);
     event AddressUnblocked(address indexed account);
 
@@ -238,8 +242,8 @@ contract ETS1 {
     }
 
     function _setAddressBlocked(address account, bool blocked) internal {
-        if (!(account != address(0))) revert ETS1Error();
-        if (blocked == _blocked[account]) revert ETS1Error();
+        if (account == address(0)) revert CancelTransaction();
+        if (blocked == _blocked[account]) revert CancelTransaction();
         _blocked[account] = blocked;
     }
 
@@ -253,14 +257,13 @@ contract ETS1 {
     event PersonalCircuitBreakerDisabled(address indexed account);
 
     function enableCircuitBreaker() external notBlockedCaller {
-        if (!(_balances[msg.sender] > 0)) revert ETS1Error();
-        if (!(!circuitBreakerEnabled[msg.sender])) revert ETS1Error();
+        if (circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
         circuitBreakerEnabled[msg.sender] = true;
         emit PersonalCircuitBreakerEnabled(msg.sender);
     }
 
     function disableCircuitBreaker() external notBlockedCaller {
-        if (!(circuitBreakerEnabled[msg.sender])) revert ETS1Error();
+        if (!circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
         circuitBreakerEnabled[msg.sender] = false;
         emit PersonalCircuitBreakerDisabled(msg.sender);
     }
@@ -295,7 +298,7 @@ contract ETS1 {
     }
 
     function resetCircuitBreaker() external onlyOwner {
-        if (!(circuitBreakerTripped)) revert ETS1Error();
+        if (!circuitBreakerTripped) revert CancelTransaction();
         address offender = lastCircuitBreakerSender;
         if (offender != address(0)) {
             _cbWindowStart[offender] = 0;
@@ -307,7 +310,7 @@ contract ETS1 {
     }
 
     function resetCircuitBreakerWalletWindow(address account) external onlyOwner {
-        if (!(account != address(0))) revert ETS1Error();
+        if (account == address(0)) revert CancelTransaction();
         _cbWindowStart[account] = 0;
         _cbWindowSpent[account] = 0;
         emit CircuitBreakerWalletWindowReset(account);
@@ -371,15 +374,15 @@ contract ETS1 {
     }
 
     function _registerAction(bytes32 actionId, string memory actionName) internal {
-        if (!(actionId != bytes32(0))) revert ETS1Error();
-        if (!(!_actions[actionId])) revert ETS1Error();
+        if (actionId == bytes32(0)) revert CancelTransaction();
+        if (_actions[actionId]) revert CancelTransaction();
         _actions[actionId] = true;
         _actionNames[actionId] = actionName;
         emit ActionRegistered(actionId, actionName);
     }
 
     function removeAction(bytes32 actionId) external onlyOwner {
-        if (!(_actions[actionId])) revert ETS1Error();
+        if (!_actions[actionId]) revert CancelTransaction();
         _actions[actionId] = false;
         delete _actionNames[actionId];
         emit ActionRemoved(actionId);
@@ -413,9 +416,6 @@ contract ETS1 {
 
     PurchaseRecord[] private _purchases;
     mapping(address => uint256[]) private _purchasesByBuyer;
-    mapping(address => uint256) public nativeRefundCredit;
-    // Aggregate liability: owner withdrawals must never consume buyer refunds.
-    uint256 public totalNativeRefundCredit;
 
     event USDCConfigured(address indexed token, uint8 decimals);
     event NativePriceFeedConfigured(address indexed feed, uint8 decimals, uint256 maxAge);
@@ -426,8 +426,6 @@ contract ETS1 {
         uint256 paymentAmount,
         uint256 indexed purchaseId
     );
-    event NativeRefundCredited(address indexed account, uint256 amount);
-    event NativeRefundWithdrawn(address indexed account, uint256 amount);
     event SalesInventoryDeposited(uint256 amount);
     event SalesInventoryWithdrawn(address indexed recipient, uint256 amount);
     event USDCProceedsWithdrawn(address indexed recipient, uint256 amount);
@@ -439,15 +437,14 @@ contract ETS1 {
 
     constructor() {
         address initialOwner = msg.sender;
-        if (!(initialOwner != address(0))) revert ETS1Error();
-
         _owner = initialOwner;
         _totalSupply = TOTAL_SUPPLY;
-        _balances[initialOwner] = TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
+        uint256 ownerAllocation = TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
+        _balances[initialOwner] = ownerAllocation;
         _balances[address(this)] = INITIAL_SALES_INVENTORY;
 
         emit OwnershipTransferred(address(0), initialOwner);
-        emit Transfer(address(0), initialOwner, _balances[initialOwner]);
+        emit Transfer(address(0), initialOwner, ownerAllocation);
         emit Transfer(address(0), address(this), INITIAL_SALES_INVENTORY);
     }
 
@@ -460,10 +457,12 @@ contract ETS1 {
     // =============================================================
 
     function burn(uint256 amount) external notBlockedCaller notPaused returns (bool) {
-        if (!(_balances[msg.sender] >= amount)) revert ETS1Error();
-        _balances[msg.sender] -= amount;
-        _totalSupply -= amount;
-        burnedAmount[msg.sender] += amount;
+        if (_balances[msg.sender] < amount) revert CancelTransaction();
+        unchecked {
+            _balances[msg.sender] -= amount;
+            _totalSupply -= amount;
+            burnedAmount[msg.sender] += amount;
+        }
         emit Burn(msg.sender, amount);
         emit Transfer(msg.sender, address(0), amount);
         return true;
@@ -506,14 +505,14 @@ contract ETS1 {
     }
 
     function approve(address spender, uint256 amount) external notBlockedCaller notPaused returns (bool) {
-        if (!(spender != address(0))) revert ETS1Error();
+        if (spender == address(0)) revert CancelTransaction();
         _allowances[msg.sender][spender] = amount;
         emit Approval(msg.sender, spender, amount);
         return true;
     }
 
     function increaseAllowance(address spender, uint256 addedValue) external notBlockedCaller notPaused returns (bool) {
-        if (!(spender != address(0))) revert ETS1Error();
+        if (spender == address(0)) revert CancelTransaction();
         uint256 newAllowance = _allowances[msg.sender][spender] + addedValue;
         _allowances[msg.sender][spender] = newAllowance;
         emit Approval(msg.sender, spender, newAllowance);
@@ -521,39 +520,43 @@ contract ETS1 {
     }
 
     function decreaseAllowance(address spender, uint256 subtractedValue) external notBlockedCaller notPaused returns (bool) {
-        if (!(spender != address(0))) revert ETS1Error();
+        if (spender == address(0)) revert CancelTransaction();
         uint256 currentAllowance = _allowances[msg.sender][spender];
-        if (!(currentAllowance >= subtractedValue)) revert ETS1Error();
-        uint256 newAllowance = currentAllowance - subtractedValue;
+        if (currentAllowance < subtractedValue) revert CancelTransaction();
+        uint256 newAllowance;
+        unchecked { newAllowance = currentAllowance - subtractedValue; }
         _allowances[msg.sender][spender] = newAllowance;
         emit Approval(msg.sender, spender, newAllowance);
         return true;
     }
 
-    function transferFrom(address from, address to, uint256 amount) external automaticBotThrottle notPaused returns (bool) {
+    function transferFrom(address from, address to, uint256 amount) external notBlockedCaller automaticBotThrottle notPaused returns (bool) {
         uint256 currentAllowance = _allowances[from][msg.sender];
-        if (!(currentAllowance >= amount)) revert ETS1Error();
+        if (currentAllowance < amount) revert CancelTransaction();
 
         bool transferred = _transfer(from, to, amount);
         if (!transferred) return false;
 
-        _allowances[from][msg.sender] = currentAllowance - amount;
+        unchecked { _allowances[from][msg.sender] = currentAllowance - amount; }
         emit Approval(from, msg.sender, _allowances[from][msg.sender]);
         return true;
     }
 
     function _transfer(address from, address to, uint256 amount) internal returns (bool) {
-        if (!(from != address(0))) revert ETS1Error();
-        if (!(to != address(0))) revert ETS1Error();
-        if (!(!_blocked[from])) revert ETS1Error();
-        if (!(!_blocked[to])) revert ETS1Error();
-        if (!(!circuitBreakerEnabled[from])) revert ETS1Error();
-        if (!(_balances[from] >= amount)) revert ETS1Error();
+        if (from == address(0)) revert CancelTransaction();
+        if (to == address(0)) revert CancelTransaction();
+        if (_blocked[from]) revert CancelTransaction();
+        if (_blocked[to]) revert CancelTransaction();
+        if (circuitBreakerEnabled[from]) revert CancelTransaction();
+        if (_balances[from] < amount) revert CancelTransaction();
 
         if (!_enforceCircuitBreaker(from, to, amount)) return false;
 
-        _balances[from] -= amount;
-        _balances[to] += amount;
+        // The balance check above and fixed total supply bound both operations.
+        unchecked {
+            _balances[from] -= amount;
+            _balances[to] += amount;
+        }
         emit Transfer(from, to, amount);
         return true;
     }
@@ -563,33 +566,33 @@ contract ETS1 {
     // =============================================================
 
     function configureUSDC(address token) external onlyOwner {
-        if (!(token != address(0))) revert ETS1Error();
+        if (token == address(0)) revert CancelTransaction();
         try IETS1(token).decimals() returns (uint8 tokenDecimals) {
-            if (!(tokenDecimals > 0 && tokenDecimals <= 18)) revert ETS1Error();
+            if (tokenDecimals == 0 || tokenDecimals > 18) revert CancelTransaction();
             usdcToken = token;
             usdcDecimals = tokenDecimals;
             emit USDCConfigured(token, tokenDecimals);
         } catch {
-            revert ETS1Error();
+            revert CancelTransaction();
         }
     }
 
     function configureNativePriceFeed(address feed, uint256 maxAge) external onlyOwner {
-        if (!(feed != address(0))) revert ETS1Error();
-        if (!(maxAge > 0)) revert ETS1Error();
+        if (feed == address(0)) revert CancelTransaction();
+        if (maxAge == 0) revert CancelTransaction();
         try IETS1PriceFeed(feed).decimals() returns (uint8 feedDecimals) {
-            if (!(feedDecimals <= 18)) revert ETS1Error();
+            if (feedDecimals > 18) revert CancelTransaction();
             nativeUsdPriceFeed = feed;
             nativeUsdFeedDecimals = feedDecimals;
             nativePriceMaxAge = maxAge;
             emit NativePriceFeedConfigured(feed, feedDecimals, maxAge);
         } catch {
-            revert ETS1Error();
+            revert CancelTransaction();
         }
     }
 
     function usdcCostForEons(uint256 eonsAmount) public view returns (uint256) {
-        if (!(usdcToken != address(0))) revert ETS1Error();
+        if (usdcToken == address(0)) revert CancelTransaction();
         uint256 scale = 10 ** uint256(usdcDecimals);
         uint256 numerator = eonsAmount * USDC_PRICE_PER_EONS * scale;
         // Round up so fractional EONS cannot be purchased for zero/underpaid USDC.
@@ -597,7 +600,7 @@ contract ETS1 {
     }
 
     function quoteNativeForEons(uint256 eonsAmount) public view returns (uint256) {
-        if (!(nativeUsdPriceFeed != address(0))) revert ETS1Error();
+        if (nativeUsdPriceFeed == address(0)) revert CancelTransaction();
         uint256 usdcCost = usdcCostForEons(eonsAmount);
 
         (
@@ -608,10 +611,10 @@ contract ETS1 {
             uint80 answeredInRound
         ) = IETS1PriceFeed(nativeUsdPriceFeed).latestRoundData();
 
-        if (!(answer > 0)) revert ETS1Error();
-        if (!(updatedAt != 0 && updatedAt <= block.timestamp)) revert ETS1Error();
-        if (!(block.timestamp - updatedAt <= nativePriceMaxAge)) revert ETS1Error();
-        if (!(answeredInRound >= roundId)) revert ETS1Error();
+        if (answer <= 0) revert CancelTransaction();
+        if (updatedAt == 0 || updatedAt > block.timestamp) revert CancelTransaction();
+        if (block.timestamp - updatedAt > nativePriceMaxAge) revert CancelTransaction();
+        if (answeredInRound < roundId) revert CancelTransaction();
 
         // USDC base units -> USD -> native currency wei.
         uint256 exponent = uint256(nativeUsdFeedDecimals) + 18 - uint256(usdcDecimals);
@@ -631,7 +634,7 @@ contract ETS1 {
         notPaused
         returns (bool)
     {
-        if (!(amount > 0)) revert ETS1Error();
+        if (amount == 0) revert CancelTransaction();
         bool moved = _transfer(msg.sender, address(this), amount);
         if (moved) emit SalesInventoryDeposited(amount);
         return moved;
@@ -643,8 +646,8 @@ contract ETS1 {
         notPaused
         returns (bool)
     {
-        if (!(recipient != address(0))) revert ETS1Error();
-        if (!(amount > 0)) revert ETS1Error();
+        if (recipient == address(0)) revert CancelTransaction();
+        if (amount == 0) revert CancelTransaction();
         bool moved = _transfer(address(this), recipient, amount);
         if (moved) emit SalesInventoryWithdrawn(recipient, amount);
         return moved;
@@ -656,9 +659,9 @@ contract ETS1 {
         nonReentrant
         returns (bool)
     {
-        if (!(recipient != address(0))) revert ETS1Error();
-        if (!(amount > 0)) revert ETS1Error();
-        if (!(usdcToken != address(0))) revert ETS1Error();
+        if (recipient == address(0)) revert CancelTransaction();
+        if (amount == 0) revert CancelTransaction();
+        if (usdcToken == address(0)) revert CancelTransaction();
         _safeTokenTransfer(usdcToken, recipient, amount);
         emit USDCProceedsWithdrawn(recipient, amount);
         return true;
@@ -670,13 +673,10 @@ contract ETS1 {
         nonReentrant
         returns (bool)
     {
-        if (!(recipient != address(0))) revert ETS1Error();
-        if (!(amount > 0)) revert ETS1Error();
-        uint256 reservedRefunds = totalNativeRefundCredit;
-        uint256 contractBalance = address(this).balance;
-        if (!(contractBalance >= reservedRefunds)) revert ETS1Error();
-        uint256 availableProceeds = contractBalance - reservedRefunds;
-        if (!(amount <= availableProceeds)) revert ETS1Error();
+        if (recipient == address(0)) revert CancelTransaction();
+        if (amount == 0) revert CancelTransaction();
+        if (amount > address(this).balance) revert CancelTransaction();
+
         _sendNative(recipient, amount);
         emit NativeProceedsWithdrawn(recipient, amount);
         return true;
@@ -690,10 +690,11 @@ contract ETS1 {
         nonReentrant
         returns (bool)
     {
-        if (!(eonsAmount > 0)) revert ETS1Error();
-        if (!(usdcToken != address(0))) revert ETS1Error();
+        if (circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
+        if (eonsAmount == 0) revert CancelTransaction();
+        if (usdcToken == address(0)) revert CancelTransaction();
         uint256 paymentAmount = usdcCostForEons(eonsAmount);
-        if (!(_balances[address(this)] >= eonsAmount)) revert ETS1Error();
+        if (_balances[address(this)] < eonsAmount) revert CancelTransaction();
 
         // Move tokens first. If the breaker trips, no payment is collected.
         if (!_transfer(address(this), msg.sender, eonsAmount)) return false;
@@ -701,7 +702,7 @@ contract ETS1 {
         uint256 balanceBefore = IETS1(usdcToken).balanceOf(address(this));
         _safeTokenTransferFrom(usdcToken, msg.sender, address(this), paymentAmount);
         uint256 balanceAfter = IETS1(usdcToken).balanceOf(address(this));
-        if (!(balanceAfter - balanceBefore == paymentAmount)) revert ETS1Error();
+        if (!(balanceAfter - balanceBefore == paymentAmount)) revert CancelTransaction();
 
         _recordPurchase(msg.sender, usdcToken, eonsAmount, paymentAmount);
         return true;
@@ -716,16 +717,20 @@ contract ETS1 {
         nonReentrant
         returns (bool)
     {
-        if (!(eonsAmount > 0)) revert ETS1Error();
-        if (!(_balances[address(this)] >= eonsAmount)) revert ETS1Error();
+        if (circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
+        if (eonsAmount == 0) revert CancelTransaction();
+        if (_balances[address(this)] < eonsAmount) revert CancelTransaction();
 
         uint256 paymentAmount = quoteNativeForEons(eonsAmount);
-        if (!(paymentAmount <= maxNativePayment)) revert ETS1Error();
-        if (!(msg.value >= paymentAmount)) revert ETS1Error();
 
+        if (paymentAmount > maxNativePayment) revert CancelTransaction();
+
+        // Exact payment is required. Underpayment and overpayment cancel the transaction.
+        if (msg.value != paymentAmount) revert CancelTransaction();
+
+        // If token delivery is blocked, cancel the entire purchase.
         if (!_transfer(address(this), msg.sender, eonsAmount)) {
-            _creditNativeRefund(msg.sender, msg.value);
-            return false;
+            revert CancelTransaction();
         }
 
         _recordPurchase(
@@ -735,45 +740,24 @@ contract ETS1 {
             paymentAmount
         );
 
-        // Keep all overpayment as a claimable refund liability. This avoids
-        // making purchase success depend on the buyer accepting a native transfer.
-        uint256 excess = msg.value - paymentAmount;
-        if (excess > 0) _creditNativeRefund(msg.sender, excess);
         return true;
-    }
-
-    function withdrawNativeRefund() external nonReentrant {
-        uint256 amount = nativeRefundCredit[msg.sender];
-        if (!(amount > 0)) revert ETS1Error();
-        nativeRefundCredit[msg.sender] = 0;
-        totalNativeRefundCredit -= amount;
-        (bool success, ) = payable(msg.sender).call{value: amount}("");
-        if (!(success)) revert ETS1Error();
-        emit NativeRefundWithdrawn(msg.sender, amount);
-    }
-
-    function _creditNativeRefund(address account, uint256 amount) internal {
-        if (account == address(0) || amount == 0) revert ETS1Error();
-        nativeRefundCredit[account] += amount;
-        totalNativeRefundCredit += amount;
-        emit NativeRefundCredited(account, amount);
     }
 
     function _sendNative(address recipient, uint256 amount) internal {
         (bool success, ) = payable(recipient).call{value: amount}("");
-        if (!(success)) revert ETS1Error();
+        if (!success) revert CancelTransaction();
     }
 
     function _safeTokenTransfer(address token, address to, uint256 amount) internal {
         (bool success, bytes memory data) =
             token.call(abi.encodeWithSelector(IETS1.transfer.selector, to, amount));
-        if (!(success && (data.length == 0 || abi.decode(data, (bool))))) revert ETS1Error();
+        if (!success || (data.length != 0 && !abi.decode(data, (bool)))) revert CancelTransaction();
     }
 
     function _safeTokenTransferFrom(address token, address from, address to, uint256 amount) internal {
         (bool success, bytes memory data) =
             token.call(abi.encodeWithSelector(IETS1.transferFrom.selector, from, to, amount));
-        if (!(success && (data.length == 0 || abi.decode(data, (bool))))) revert ETS1Error();
+        if (!success || (data.length != 0 && !abi.decode(data, (bool)))) revert CancelTransaction();
     }
 
     function _recordPurchase(
@@ -807,7 +791,7 @@ contract ETS1 {
     }
 
     function getPurchase(uint256 index) external view returns (PurchaseRecord memory) {
-        if (!(index < _purchases.length)) revert ETS1Error();
+        if (index >= _purchases.length) revert CancelTransaction();
         return _purchases[index];
     }
 
@@ -816,17 +800,23 @@ contract ETS1 {
         view
         returns (PurchaseRecord[] memory result)
     {
-        if (!(offset <= _purchases.length)) revert ETS1Error();
+        if (offset > _purchases.length) revert CancelTransaction();
         uint256 remaining = _purchases.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         result = new PurchaseRecord[](count);
-        for (uint256 i; i < count; i++) result[i] = _purchases[offset + i];
+        for (uint256 i; i < count;) {
+            result[i] = _purchases[offset + i];
+            unchecked { ++i; }
+        }
     }
 
     function getPurchasesForBuyer(address buyer) external view returns (PurchaseRecord[] memory result) {
         uint256[] storage indexes = _purchasesByBuyer[buyer];
         result = new PurchaseRecord[](indexes.length);
-        for (uint256 i; i < indexes.length; i++) result[i] = _purchases[indexes[i]];
+        for (uint256 i; i < indexes.length;) {
+            result[i] = _purchases[indexes[i]];
+            unchecked { ++i; }
+        }
     }
 
     function getPurchasesForBuyerPaginated(address buyer, uint256 offset, uint256 limit)
@@ -835,11 +825,14 @@ contract ETS1 {
         returns (PurchaseRecord[] memory result)
     {
         uint256[] storage indexes = _purchasesByBuyer[buyer];
-        if (!(offset <= indexes.length)) revert ETS1Error();
+        if (offset > indexes.length) revert CancelTransaction();
         uint256 remaining = indexes.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         result = new PurchaseRecord[](count);
-        for (uint256 i; i < count; i++) result[i] = _purchases[indexes[offset + i]];
+        for (uint256 i; i < count;) {
+            result[i] = _purchases[indexes[offset + i]];
+            unchecked { ++i; }
+        }
     }
 
     // =============================================================
@@ -851,14 +844,14 @@ contract ETS1 {
     }
 
     function transferOwnership(address newOwner) external onlyOwner {
-        if (!(newOwner != address(0))) revert ETS1Error();
-        if (!(newOwner != _owner)) revert ETS1Error();
+        if (newOwner == address(0)) revert CancelTransaction();
+        if (newOwner == _owner) revert CancelTransaction();
         pendingOwner = newOwner;
         emit OwnershipTransferStarted(_owner, newOwner);
     }
 
     function acceptOwnership() external {
-        if (!(msg.sender == pendingOwner)) revert ETS1Error();
+        if (msg.sender != pendingOwner) revert CancelTransaction();
         address previousOwner = _owner;
         _owner = msg.sender;
         pendingOwner = address(0);
@@ -866,22 +859,22 @@ contract ETS1 {
     }
 
     function renounceOwnership() external onlyOwner {
-        if (!(!paused && !circuitBreakerTripped)) revert ETS1Error();
-        if (!(pendingOwner == address(0))) revert ETS1Error();
+        if (paused || circuitBreakerTripped) revert CancelTransaction();
+        if (pendingOwner != address(0)) revert CancelTransaction();
         address previousOwner = _owner;
         _owner = address(0);
         emit OwnershipTransferred(previousOwner, address(0));
     }
 
     function pause() external onlyOwner {
-        if (!(!paused)) revert ETS1Error();
+        if (paused) revert CancelTransaction();
         paused = true;
         emit Paused(msg.sender);
     }
 
     function unpause() external onlyOwner {
-        if (!(paused)) revert ETS1Error();
-        if (!(!circuitBreakerTripped)) revert ETS1Error();
+        if (!paused) revert CancelTransaction();
+        if (circuitBreakerTripped) revert CancelTransaction();
         paused = false;
         emit Unpaused(msg.sender);
     }
