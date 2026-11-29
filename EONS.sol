@@ -55,11 +55,6 @@ interface IETS1PriceFeed {
         );
 }
 
-interface IERC20 {
-    function balanceOf(address account) external view returns (uint256);
-    function transfer(address to, uint256 amount) external returns (bool);
-}
-
 contract ETS1 {
     error CancelTransaction();
 
@@ -123,12 +118,6 @@ contract ETS1 {
 
     event NativeRevenueSwept(address indexed recipient, uint256 amount);
 
-    event TokenRevenueSwept(
-        address indexed token,
-        address indexed recipient,
-        uint256 amount
-    );
-
     receive() external payable {
         if (msg.value == 0) revert CancelTransaction();
 
@@ -146,22 +135,6 @@ contract ETS1 {
         if (!sent) revert CancelTransaction();
 
         emit NativeRevenueSwept(REVENUE_RECIPIENT, amount);
-    }
-
-    function sweepTokenRevenue(address token)
-        external
-        onlyOwner
-        nonReentrant
-    {
-        if (token == address(0)) revert CancelTransaction();
-
-        uint256 amount = IERC20(token).balanceOf(address(this));
-        if (amount == 0) revert CancelTransaction();
-
-        bool sent = IERC20(token).transfer(REVENUE_RECIPIENT, amount);
-        if (!sent) revert CancelTransaction();
-
-        emit TokenRevenueSwept(token, REVENUE_RECIPIENT, amount);
     }
 
     modifier onlyOwner() {
@@ -439,7 +412,12 @@ contract ETS1 {
         emit ContentHashUpdated(oldHash, newHash);
     }
 
-    function burn(uint256 amount) external notPaused notBlockedCaller {
+    function burn(uint256 amount)
+        external
+        notPaused
+        notBlockedCaller
+        automaticBotThrottle
+    {
         if (amount == 0 || _balances[msg.sender] < amount) {
             revert CancelTransaction();
         }
@@ -523,7 +501,11 @@ contract ETS1 {
 
     event PersonalCircuitBreakerDisabled(address indexed account);
 
-    function enableCircuitBreaker() external notBlockedCaller {
+    function enableCircuitBreaker()
+        external
+        notBlockedCaller
+        automaticBotThrottle
+    {
         if (circuitBreakerEnabled[msg.sender]) {
             revert CancelTransaction();
         }
@@ -533,7 +515,11 @@ contract ETS1 {
         emit PersonalCircuitBreakerEnabled(msg.sender);
     }
 
-    function disableCircuitBreaker() external notBlockedCaller {
+    function disableCircuitBreaker()
+        external
+        notBlockedCaller
+        automaticBotThrottle
+    {
         if (!circuitBreakerEnabled[msg.sender]) {
             revert CancelTransaction();
         }
