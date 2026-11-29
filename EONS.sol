@@ -29,8 +29,13 @@ pragma solidity ^0.8.34;
  */
 
 interface IETS1 {
+    function totalSupply() external view returns (uint256);
+    function name() external view returns (string memory);
+    function symbol() external view returns (string memory);
     function transfer(address to, uint256 amount) external returns (bool);
     function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function approve(address spender, uint256 amount) external returns (bool);
+    function allowance(address account, address spender) external view returns (uint256);
     function balanceOf(address account) external view returns (uint256);
     function decimals() external view returns (uint8);
 }
@@ -52,6 +57,9 @@ interface IETS1PriceFeed {
 
 contract ETS1 {
     error CancelTransaction();
+
+    string public constant name = "EONS";
+    string public constant symbol = "E";
 
     // =============================================================
     // TOKEN DATA
@@ -93,17 +101,17 @@ contract ETS1 {
     address public pendingOwner;
 
     constructor() {
-        _owner = INITIAL_OWNER;
+        _owner = msg.sender;
 
         uint256 ownerSupply =
             TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
 
         _totalSupply = TOTAL_SUPPLY;
         _balances[address(this)] = INITIAL_SALES_INVENTORY;
-        _balances[INITIAL_OWNER] = ownerSupply;
+        _balances[msg.sender] = ownerSupply;
 
         emit Transfer(address(0), address(this), INITIAL_SALES_INVENTORY);
-        emit Transfer(address(0), INITIAL_OWNER, ownerSupply);
+        emit Transfer(address(0), msg.sender, ownerSupply);
     }
 
     modifier onlyOwner() {
@@ -119,6 +127,121 @@ contract ETS1 {
     modifier notBlockedCaller() {
         if (_blocked[msg.sender]) revert CancelTransaction();
         _;
+    }
+
+    // =============================================================
+    // ERC-20 TOKEN FUNCTIONS
+    // =============================================================
+
+    function owner() external view returns (address) {
+        return _owner;
+    }
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        if (newOwner == address(0) || newOwner == _owner) {
+            revert CancelTransaction();
+        }
+
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(_owner, newOwner);
+    }
+
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert CancelTransaction();
+
+        address previousOwner = _owner;
+        _owner = pendingOwner;
+        pendingOwner = address(0);
+
+        emit OwnershipTransferred(previousOwner, _owner);
+    }
+
+    function cancelOwnershipTransfer() external onlyOwner {
+        if (pendingOwner == address(0)) revert CancelTransaction();
+        pendingOwner = address(0);
+    }
+
+    function totalSupply() external view returns (uint256) {
+        return _totalSupply;
+    }
+
+    function decimals() external pure returns (uint8) {
+        return 18;
+    }
+
+    function balanceOf(address account) external view returns (uint256) {
+        return _balances[account];
+    }
+
+    function allowance(address account, address spender)
+        external
+        view
+        returns (uint256)
+    {
+        return _allowances[account][spender];
+    }
+
+    function approve(address spender, uint256 amount)
+        external
+        notPaused
+        notBlockedCaller
+        automaticBotThrottle
+        returns (bool)
+    {
+        if (spender == address(0)) revert CancelTransaction();
+        _allowances[msg.sender][spender] = amount;
+        emit Approval(msg.sender, spender, amount);
+        return true;
+    }
+
+    function transfer(address to, uint256 amount)
+        external
+        notPaused
+        notBlockedCaller
+        automaticBotThrottle
+        returns (bool)
+    {
+        _transfer(msg.sender, to, amount);
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount)
+        external
+        notPaused
+        notBlockedCaller
+        automaticBotThrottle
+        returns (bool)
+    {
+        if (circuitBreakerEnabled[from] || circuitBreakerEnabled[msg.sender]) {
+            revert CancelTransaction();
+        }
+        if (_blocked[from] || _blocked[to] || _blocked[msg.sender]) {
+            revert CancelTransaction();
+        }
+
+        uint256 currentAllowance = _allowances[from][msg.sender];
+        if (currentAllowance < amount) revert CancelTransaction();
+
+        if (currentAllowance != type(uint256).max) {
+            _allowances[from][msg.sender] = currentAllowance - amount;
+        }
+
+        _transfer(from, to, amount);
+        return true;
+    }
+
+    function _transfer(address from, address to, uint256 amount) internal {
+        if (from == address(0) || to == address(0)) revert CancelTransaction();
+        if (_blocked[from] || _blocked[to]) revert CancelTransaction();
+        if (circuitBreakerEnabled[from]) revert CancelTransaction();
+        if (_balances[from] < amount) revert CancelTransaction();
+
+        unchecked {
+            _balances[from] -= amount;
+            _balances[to] += amount;
+        }
+
+        emit Transfer(from, to, amount);
     }
 
     // =============================================================
@@ -244,6 +367,43 @@ contract ETS1 {
         bytes32 indexed newHash
     );
 
+    function pause() external onlyOwner {
+        if (paused) revert CancelTransaction();
+        paused = true;
+        emit Paused(msg.sender);
+    }
+
+    function unpause() external onlyOwner {
+        if (!paused) revert CancelTransaction();
+        paused = false;
+        emit Unpaused(msg.sender);
+    }
+
+    function updateContentHash(bytes32 newHash) external onlyOwner {
+        if (newHash == bytes32(0) || newHash == contentHash) {
+            revert CancelTransaction();
+        }
+
+        bytes32 oldHash = contentHash;
+        contentHash = newHash;
+        emit ContentHashUpdated(oldHash, newHash);
+    }
+
+    function burn(uint256 amount) external notPaused notBlockedCaller {
+        if (amount == 0 || _balances[msg.sender] < amount) {
+            revert CancelTransaction();
+        }
+
+        unchecked {
+            _balances[msg.sender] -= amount;
+            _totalSupply -= amount;
+        }
+        burnedAmount[msg.sender] += amount;
+
+        emit Burn(msg.sender, amount);
+        emit Transfer(msg.sender, address(0), amount);
+    }
+
     // =============================================================
     // ADDRESS BLOCKLIST
     // =============================================================
@@ -332,3 +492,4 @@ contract ETS1 {
 
         emit PersonalCircuitBreakerDisabled(msg.sender);
     }
+}
