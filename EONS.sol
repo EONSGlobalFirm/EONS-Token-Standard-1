@@ -7,8 +7,8 @@ pragma solidity ^0.8.34;
  *EONS GLOBAL FIRM CONTRACT
  * @notice
  * Standard for the EONS (E) token-Powered by ETS-1
- *Copyright 2026
- *
+ *Copyright (c) 2026 Katascha White
+ *All Rights Reserved
  * Features:
  * - Fixed supply of 100 billion E
  * - Entire supply created during deployment
