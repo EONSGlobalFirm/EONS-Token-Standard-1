@@ -2,26 +2,28 @@
 pragma solidity ^0.8.34;
 
 /**
- * @title ETS-1 — EONS Token Standard 1 is a Fungible Token Standard With Customizable Actions
- * @author Katascha White (Katascha.White@outlook.com) @dev yahoo handle since 2003
- *EONS GLOBAL FIRM CONTRACT
- * @notice
- * Standard for the EONS (E) token-Powered by ETS-1
- *Copyright (c) 2026 Katascha White
- *All Rights Reserved
- * Features:
+ * @title ETS-1 — EONS Token Standard 1
+ * @author Katascha White
+ *
+ * EONS GLOBAL FIRM CONTRACT
+ * Copyright (c) 2026 Katascha White
+ * All Rights Reserved
+ *
+ * FEATURES:
  * - Fixed supply of 100 billion E
  * - Entire supply created during deployment
  * - Initial sales inventory assigned to the contract
- * - Transferable Ownership with acceptance
+ * - Transferable ownership with acceptance
  * - No minting after deployment
- * - Owner/controller identification
  * - Emergency global pause mechanism
- * - Global circuit breaker with automatic pause on configured transfer thresholds
+ * - Global circuit breaker with automatic pause
  * - Customizable action registry
- * - Clear transaction cancellation when an operation cannot complete
- * - Exact native-currency purchase payments
- * - No purchase refund balances or refund claims
+ * - Automatic bot throttling
+ * - EONS purchases are nonrefundable after delivery
+ * - Failed native EONS purchases are refundable
+ * - Separate refund accounting for other purchases
+ * - Buyer-controlled refund claims
+ * - Reserved refund liabilities protected from owner withdrawals
  */
 
 interface IETS1 {
@@ -33,6 +35,7 @@ interface IETS1 {
 
 interface IETS1PriceFeed {
     function decimals() external view returns (uint8);
+
     function latestRoundData()
         external
         view
@@ -46,64 +49,31 @@ interface IETS1PriceFeed {
 }
 
 contract ETS1 {
-    // Failed operations use a clearly named cancellation error.
-    /// @notice Cancels an operation when a required condition is not met.
     error CancelTransaction();
-
-    /*
-     * ETS-1 (EONS Token Standard 1)
-     *
-     * TOKEN FEATURES
-     * - Fixed Supply
-     * - 100 Billion Maximum Supply
-     * - Ownership Transfer
-     * - Pause / Unpause
-     * - Address Blocklist
-     * - Allowances
-     * - Burn Function
-     *
-     * SECURITY
-     * - Reentrancy Protection
-     * - Global Circuit Breaker
-     * - Personal Circuit Breaker
-     * - Emergency Pause
-     * - Oracle Validation
-     *
-     * COMMERCE
-     * - USDC Purchases
-     * - Native Coin Purchases
-     * - All purchase proceeds belong to the contract owner
-     * - Purchase History
-     * - Exact native-currency payments; failed purchases are cancelled
-     *
-     * GOVERNANCE
-     * - Ownership Acceptance
-     * - Action Registry
-     * - Content Hash Registry
-     *
-     * ANALYTICS
-     * - Purchase History
-     * - Supply Tracking
-     * - Holder Verification
-     * - Circulating Supply
-     */
 
     // =============================================================
     // TOKEN DATA
     // =============================================================
 
-    uint256 public constant TOTAL_SUPPLY = 100_000_000_000 * 10 ** 18;
-    uint256 public constant INITIAL_SALES_INVENTORY = 100_000_000 * 10 ** 18;
+    uint256 public constant TOTAL_SUPPLY =
+        100_000_000_000 * 10 ** 18;
+
+    uint256 public constant INITIAL_SALES_INVENTORY =
+        100_000_000 * 10 ** 18;
+
     uint256 private _totalSupply;
 
-    // Purchase price: 2 USDC for 1 whole EONS.
     uint256 public constant USDC_PRICE_PER_EONS = 2;
+
     uint256 private constant TOKEN_UNIT = 10 ** 18;
 
     bytes32 public contentHash;
 
     mapping(address => uint256) private _balances;
-    mapping(address => mapping(address => uint256)) private _allowances;
+
+    mapping(address => mapping(address => uint256))
+        private _allowances;
+
     mapping(address => uint256) public burnedAmount;
 
     // =============================================================
@@ -111,6 +81,7 @@ contract ETS1 {
     // =============================================================
 
     address private _owner;
+
     address public pendingOwner;
 
     modifier onlyOwner() {
@@ -123,15 +94,26 @@ contract ETS1 {
         _;
     }
 
-    // Reject state-changing calls from addresses marked by the owner.
-    // This is address-based blocking, not automatic bot detection.
     modifier notBlockedCaller() {
         if (_blocked[msg.sender]) revert CancelTransaction();
         _;
     }
 
-    // Automatically throttles rapid repeated calls without requiring the
-    // owner to identify or manually list an address first.
+    // =============================================================
+    // AUTOMATIC BOT THROTTLE
+    // =============================================================
+
+    uint256 public constant BOT_WINDOW_SECONDS = 60;
+
+    uint256 public constant BOT_MAX_CALLS_PER_WINDOW = 5;
+
+    struct BotActivity {
+        uint256 windowStart;
+        uint256 calls;
+    }
+
+    mapping(address => BotActivity) private _botActivity;
+
     modifier automaticBotThrottle() {
         BotActivity storage activity = _botActivity[msg.sender];
 
@@ -143,36 +125,65 @@ contract ETS1 {
             activity.calls = 0;
         }
 
-        if (activity.calls >= BOT_MAX_CALLS_PER_WINDOW) revert CancelTransaction();
+        if (activity.calls >= BOT_MAX_CALLS_PER_WINDOW) {
+            revert CancelTransaction();
+        }
 
-        unchecked { ++activity.calls; }
+        unchecked {
+            ++activity.calls;
+        }
+
         _;
     }
 
     function botActivity(address account)
         external
         view
-        returns (uint256 windowStart, uint256 calls, uint256 callsRemaining)
+        returns (
+            uint256 windowStart,
+            uint256 calls,
+            uint256 callsRemaining
+        )
     {
         BotActivity storage activity = _botActivity[account];
+
         if (
             activity.windowStart == 0 ||
             block.timestamp >= activity.windowStart + BOT_WINDOW_SECONDS
         ) {
-            return (block.timestamp, 0, BOT_MAX_CALLS_PER_WINDOW);
+            return (
+                block.timestamp,
+                0,
+                BOT_MAX_CALLS_PER_WINDOW
+            );
         }
 
         uint256 remaining;
-        unchecked { remaining = BOT_MAX_CALLS_PER_WINDOW - activity.calls; }
-        return (activity.windowStart, activity.calls, remaining);
+
+        unchecked {
+            remaining = BOT_MAX_CALLS_PER_WINDOW - activity.calls;
+        }
+
+        return (
+            activity.windowStart,
+            activity.calls,
+            remaining
+        );
     }
+
+    // =============================================================
+    // REENTRANCY PROTECTION
+    // =============================================================
 
     uint256 private _entered = 1;
 
     modifier nonReentrant() {
         if (_entered != 1) revert CancelTransaction();
+
         _entered = 2;
+
         _;
+
         _entered = 1;
     }
 
@@ -183,13 +194,33 @@ contract ETS1 {
     bool public paused;
 
     event Transfer(address indexed from, address indexed to, uint256 value);
+
     event Burn(address indexed account, uint256 amount);
-    event Approval(address indexed owner, address indexed spender, uint256 value);
-    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+
+    event Approval(
+        address indexed owner,
+        address indexed spender,
+        uint256 value
+    );
+
+    event OwnershipTransferStarted(
+        address indexed currentOwner,
+        address indexed pendingOwner
+    );
+
+    event OwnershipTransferred(
+        address indexed previousOwner,
+        address indexed newOwner
+    );
+
     event Paused(address indexed account);
+
     event Unpaused(address indexed account);
-    event ContentHashUpdated(bytes32 indexed oldHash, bytes32 indexed newHash);
+
+    event ContentHashUpdated(
+        bytes32 indexed oldHash,
+        bytes32 indexed newHash
+    );
 
     // =============================================================
     // ADDRESS BLOCKLIST
@@ -197,19 +228,8 @@ contract ETS1 {
 
     mapping(address => bool) private _blocked;
 
-    // Automatic anti-bot throttling: at most 5 protected calls per wallet
-    // in each rolling 60-second window. These are fixed safety limits.
-    uint256 public constant BOT_WINDOW_SECONDS = 60;
-    uint256 public constant BOT_MAX_CALLS_PER_WINDOW = 5;
-
-    struct BotActivity {
-        uint256 windowStart;
-        uint256 calls;
-    }
-
-    mapping(address => BotActivity) private _botActivity;
-
     event AddressBlocked(address indexed account);
+
     event AddressUnblocked(address indexed account);
 
     function blockAddress(address account) external onlyOwner {
@@ -222,11 +242,14 @@ contract ETS1 {
         emit AddressUnblocked(account);
     }
 
-    function isBlocked(address account) external view returns (bool) {
+    function isBlocked(address account)
+        external
+        view
+        returns (bool)
+    {
         return _blocked[account];
     }
 
-    // Bot controls use the existing owner-managed address blocklist.
     function blockBot(address account) external onlyOwner {
         _setAddressBlocked(account, true);
         emit AddressBlocked(account);
@@ -237,13 +260,24 @@ contract ETS1 {
         emit AddressUnblocked(account);
     }
 
-    function isBotBlocked(address account) external view returns (bool) {
+    function isBotBlocked(address account)
+        external
+        view
+        returns (bool)
+    {
         return _blocked[account];
     }
 
-    function _setAddressBlocked(address account, bool blocked) internal {
+    function _setAddressBlocked(
+        address account,
+        bool blocked
+    ) internal {
         if (account == address(0)) revert CancelTransaction();
-        if (blocked == _blocked[account]) revert CancelTransaction();
+
+        if (_blocked[account] == blocked) {
+            revert CancelTransaction();
+        }
+
         _blocked[account] = blocked;
     }
 
@@ -254,17 +288,26 @@ contract ETS1 {
     mapping(address => bool) public circuitBreakerEnabled;
 
     event PersonalCircuitBreakerEnabled(address indexed account);
+
     event PersonalCircuitBreakerDisabled(address indexed account);
 
     function enableCircuitBreaker() external notBlockedCaller {
-        if (circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
+        if (circuitBreakerEnabled[msg.sender]) {
+            revert CancelTransaction();
+        }
+
         circuitBreakerEnabled[msg.sender] = true;
+
         emit PersonalCircuitBreakerEnabled(msg.sender);
     }
 
     function disableCircuitBreaker() external notBlockedCaller {
-        if (!circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
+        if (!circuitBreakerEnabled[msg.sender]) {
+            revert CancelTransaction();
+        }
+
         circuitBreakerEnabled[msg.sender] = false;
+
         emit PersonalCircuitBreakerDisabled(msg.sender);
     }
 
@@ -273,85 +316,170 @@ contract ETS1 {
     // =============================================================
 
     uint256 public circuitBreakerThreshold;
+
     uint256 public circuitBreakerWindow;
+
     uint256 public circuitBreakerLimit;
+
     bool public circuitBreakerTripped;
 
     mapping(address => uint256) private _cbWindowStart;
+
     mapping(address => uint256) private _cbWindowSpent;
+
     address public lastCircuitBreakerSender;
 
-    event CircuitBreakerTriggered(address indexed from, address indexed to, uint256 amount);
-    event CircuitBreakerThresholdUpdated(uint256 oldThreshold, uint256 newThreshold);
-    event CircuitBreakerLimitUpdated(uint256 oldLimit, uint256 newLimit);
-    event CircuitBreakerWindowUpdated(uint256 oldWindow, uint256 newWindow);
+    event CircuitBreakerTriggered(
+        address indexed from,
+        address indexed to,
+        uint256 amount
+    );
+
+    event CircuitBreakerThresholdUpdated(
+        uint256 oldThreshold,
+        uint256 newThreshold
+    );
+
+    event CircuitBreakerLimitUpdated(
+        uint256 oldLimit,
+        uint256 newLimit
+    );
+
+    event CircuitBreakerWindowUpdated(
+        uint256 oldWindow,
+        uint256 newWindow
+    );
+
     event CircuitBreakerReset();
+
     event CircuitBreakerWalletWindowReset(address indexed account);
 
-    function setCircuitBreaker(uint256 threshold, uint256 window, uint256 limit) external onlyOwner {
-        emit CircuitBreakerThresholdUpdated(circuitBreakerThreshold, threshold);
-        emit CircuitBreakerWindowUpdated(circuitBreakerWindow, window);
-        emit CircuitBreakerLimitUpdated(circuitBreakerLimit, limit);
+    function setCircuitBreaker(
+        uint256 threshold,
+        uint256 window,
+        uint256 limit
+    ) external onlyOwner {
+        emit CircuitBreakerThresholdUpdated(
+            circuitBreakerThreshold,
+            threshold
+        );
+
+        emit CircuitBreakerWindowUpdated(
+            circuitBreakerWindow,
+            window
+        );
+
+        emit CircuitBreakerLimitUpdated(
+            circuitBreakerLimit,
+            limit
+        );
+
         circuitBreakerThreshold = threshold;
         circuitBreakerWindow = window;
         circuitBreakerLimit = limit;
     }
 
     function resetCircuitBreaker() external onlyOwner {
-        if (!circuitBreakerTripped) revert CancelTransaction();
+        if (!circuitBreakerTripped) {
+            revert CancelTransaction();
+        }
+
         address offender = lastCircuitBreakerSender;
+
         if (offender != address(0)) {
             _cbWindowStart[offender] = 0;
             _cbWindowSpent[offender] = 0;
         }
+
         lastCircuitBreakerSender = address(0);
+
         circuitBreakerTripped = false;
+
         emit CircuitBreakerReset();
     }
 
-    function resetCircuitBreakerWalletWindow(address account) external onlyOwner {
+    function resetCircuitBreakerWalletWindow(
+        address account
+    ) external onlyOwner {
         if (account == address(0)) revert CancelTransaction();
+
         _cbWindowStart[account] = 0;
         _cbWindowSpent[account] = 0;
+
         emit CircuitBreakerWalletWindowReset(account);
     }
 
-    function circuitBreakerUsage(address account) external view returns (uint256 windowStart, uint256 spent) {
-        return (_cbWindowStart[account], _cbWindowSpent[account]);
+    function circuitBreakerUsage(address account)
+        external
+        view
+        returns (
+            uint256 windowStart,
+            uint256 spent
+        )
+    {
+        return (
+            _cbWindowStart[account],
+            _cbWindowSpent[account]
+        );
     }
 
-    function _enforceCircuitBreaker(address from, address to, uint256 amount) internal returns (bool) {
-        if (circuitBreakerThreshold > 0 && amount >= circuitBreakerThreshold) {
+    function _enforceCircuitBreaker(
+        address from,
+        address to,
+        uint256 amount
+    ) internal returns (bool) {
+        if (
+            circuitBreakerThreshold > 0 &&
+            amount >= circuitBreakerThreshold
+        ) {
             _tripCircuitBreaker(from, to, amount);
             return false;
         }
 
-        if (circuitBreakerLimit > 0 && circuitBreakerWindow > 0) {
+        if (
+            circuitBreakerLimit > 0 &&
+            circuitBreakerWindow > 0
+        ) {
             uint256 windowStart = _cbWindowStart[from];
+
             uint256 currentTime = block.timestamp;
 
-            if (windowStart == 0 || currentTime >= windowStart + circuitBreakerWindow) {
+            if (
+                windowStart == 0 ||
+                currentTime >= windowStart + circuitBreakerWindow
+            ) {
                 _cbWindowStart[from] = currentTime;
                 _cbWindowSpent[from] = 0;
             }
 
-            uint256 newSpent = _cbWindowSpent[from] + amount;
+            uint256 newSpent =
+                _cbWindowSpent[from] + amount;
+
             if (newSpent > circuitBreakerLimit) {
                 _tripCircuitBreaker(from, to, amount);
                 return false;
             }
+
             _cbWindowSpent[from] = newSpent;
         }
+
         return true;
     }
 
-    function _tripCircuitBreaker(address from, address to, uint256 amount) internal {
+    function _tripCircuitBreaker(
+        address from,
+        address to,
+        uint256 amount
+    ) internal {
         circuitBreakerTripped = true;
+
         lastCircuitBreakerSender = from;
+
         if (!paused) {
             paused = true;
             emit Paused(msg.sender);
         }
+
         emit CircuitBreakerTriggered(from, to, amount);
     }
 
@@ -360,39 +488,74 @@ contract ETS1 {
     // =============================================================
 
     mapping(bytes32 => bool) private _actions;
+
     mapping(bytes32 => string) private _actionNames;
 
-    event ActionRegistered(bytes32 indexed actionId, string actionName);
+    event ActionRegistered(
+        bytes32 indexed actionId,
+        string actionName
+    );
+
     event ActionRemoved(bytes32 indexed actionId);
 
-    function registerAction(bytes32 actionId) external onlyOwner {
+    function registerAction(bytes32 actionId)
+        external
+        onlyOwner
+    {
         _registerAction(actionId, "");
     }
 
-    function registerAction(bytes32 actionId, string calldata actionName) external onlyOwner {
+    function registerAction(
+        bytes32 actionId,
+        string calldata actionName
+    ) external onlyOwner {
         _registerAction(actionId, actionName);
     }
 
-    function _registerAction(bytes32 actionId, string memory actionName) internal {
-        if (actionId == bytes32(0)) revert CancelTransaction();
-        if (_actions[actionId]) revert CancelTransaction();
+    function _registerAction(
+        bytes32 actionId,
+        string memory actionName
+    ) internal {
+        if (actionId == bytes32(0)) {
+            revert CancelTransaction();
+        }
+
+        if (_actions[actionId]) {
+            revert CancelTransaction();
+        }
+
         _actions[actionId] = true;
+
         _actionNames[actionId] = actionName;
+
         emit ActionRegistered(actionId, actionName);
     }
 
     function removeAction(bytes32 actionId) external onlyOwner {
-        if (!_actions[actionId]) revert CancelTransaction();
+        if (!_actions[actionId]) {
+            revert CancelTransaction();
+        }
+
         _actions[actionId] = false;
+
         delete _actionNames[actionId];
+
         emit ActionRemoved(actionId);
     }
 
-    function isActionRegistered(bytes32 actionId) external view returns (bool) {
+    function isActionRegistered(bytes32 actionId)
+        external
+        view
+        returns (bool)
+    {
         return _actions[actionId];
     }
 
-    function getActionName(bytes32 actionId) external view returns (string memory) {
+    function getActionName(bytes32 actionId)
+        external
+        view
+        returns (string memory)
+    {
         return _actionNames[actionId];
     }
 
@@ -401,24 +564,35 @@ contract ETS1 {
     // =============================================================
 
     address public usdcToken;
+
     uint8 public usdcDecimals;
+
     address public nativeUsdPriceFeed;
+
     uint8 public nativeUsdFeedDecimals;
+
     uint256 public nativePriceMaxAge;
 
     struct PurchaseRecord {
         address buyer;
-        address paymentAsset; // address(0) means native network currency
+        address paymentAsset;
         uint256 eonsAmount;
         uint256 paymentAmount;
         uint256 timestamp;
     }
 
     PurchaseRecord[] private _purchases;
+
     mapping(address => uint256[]) private _purchasesByBuyer;
 
     event USDCConfigured(address indexed token, uint8 decimals);
-    event NativePriceFeedConfigured(address indexed feed, uint8 decimals, uint256 maxAge);
+
+    event NativePriceFeedConfigured(
+        address indexed feed,
+        uint8 decimals,
+        uint256 maxAge
+    );
+
     event EONSPurchased(
         address indexed buyer,
         address indexed paymentAsset,
@@ -426,10 +600,47 @@ contract ETS1 {
         uint256 paymentAmount,
         uint256 indexed purchaseId
     );
+
     event SalesInventoryDeposited(uint256 amount);
-    event SalesInventoryWithdrawn(address indexed recipient, uint256 amount);
-    event USDCProceedsWithdrawn(address indexed recipient, uint256 amount);
-    event NativeProceedsWithdrawn(address indexed recipient, uint256 amount);
+
+    event SalesInventoryWithdrawn(
+        address indexed recipient,
+        uint256 amount
+    );
+
+    event USDCProceedsWithdrawn(
+        address indexed recipient,
+        uint256 amount
+    );
+
+    event NativeProceedsWithdrawn(
+        address indexed recipient,
+        uint256 amount
+    );
+
+    // =============================================================
+    // REFUND ACCOUNTING
+    // =============================================================
+
+    mapping(address => uint256) public pendingNativeRefunds;
+
+    mapping(address => uint256) public pendingUSDCRefunds;
+
+    uint256 public totalNativeRefunds;
+
+    uint256 public totalUSDCRefunds;
+
+    event RefundCredited(
+        address indexed buyer,
+        address indexed paymentAsset,
+        uint256 amount
+    );
+
+    event RefundClaimed(
+        address indexed buyer,
+        address indexed paymentAsset,
+        uint256 amount
+    );
 
     // =============================================================
     // CONSTRUCTOR
@@ -437,34 +648,53 @@ contract ETS1 {
 
     constructor() {
         address initialOwner = msg.sender;
+
         _owner = initialOwner;
+
         _totalSupply = TOTAL_SUPPLY;
-        uint256 ownerAllocation = TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
+
+        uint256 ownerAllocation =
+            TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
+
         _balances[initialOwner] = ownerAllocation;
+
         _balances[address(this)] = INITIAL_SALES_INVENTORY;
 
         emit OwnershipTransferred(address(0), initialOwner);
+
         emit Transfer(address(0), initialOwner, ownerAllocation);
-        emit Transfer(address(0), address(this), INITIAL_SALES_INVENTORY);
+
+        emit Transfer(
+            address(0),
+            address(this),
+            INITIAL_SALES_INVENTORY
+        );
     }
 
     // =============================================================
     // TOKEN FUNCTIONS
     // =============================================================
 
-    // =============================================================
-    // ERC-20 METADATA
-    // =============================================================
+    function burn(uint256 amount)
+        external
+        notBlockedCaller
+        notPaused
+        returns (bool)
+    {
+        if (_balances[msg.sender] < amount) {
+            revert CancelTransaction();
+        }
 
-    function burn(uint256 amount) external notBlockedCaller notPaused returns (bool) {
-        if (_balances[msg.sender] < amount) revert CancelTransaction();
         unchecked {
             _balances[msg.sender] -= amount;
             _totalSupply -= amount;
             burnedAmount[msg.sender] += amount;
         }
+
         emit Burn(msg.sender, amount);
+
         emit Transfer(msg.sender, address(0), amount);
+
         return true;
     }
 
@@ -488,76 +718,169 @@ contract ETS1 {
         return _totalSupply - _balances[address(this)];
     }
 
-    function balanceOf(address account) external view returns (uint256) {
+    function balanceOf(address account)
+        external
+        view
+        returns (uint256)
+    {
         return _balances[account];
     }
 
-    function isHolder(address account) external view returns (bool) {
+    function isHolder(address account)
+        external
+        view
+        returns (bool)
+    {
         return _balances[account] > 0;
     }
 
-    function allowance(address tokenOwner, address spender) external view returns (uint256) {
+    function allowance(
+        address tokenOwner,
+        address spender
+    ) external view returns (uint256) {
         return _allowances[tokenOwner][spender];
     }
 
-    function transfer(address to, uint256 amount) external automaticBotThrottle notPaused returns (bool) {
+    function transfer(address to, uint256 amount)
+        external
+        automaticBotThrottle
+        notPaused
+        returns (bool)
+    {
         return _transfer(msg.sender, to, amount);
     }
 
-    function approve(address spender, uint256 amount) external notBlockedCaller notPaused returns (bool) {
-        if (spender == address(0)) revert CancelTransaction();
+    function approve(address spender, uint256 amount)
+        external
+        notBlockedCaller
+        notPaused
+        returns (bool)
+    {
+        if (spender == address(0)) {
+            revert CancelTransaction();
+        }
+
         _allowances[msg.sender][spender] = amount;
+
         emit Approval(msg.sender, spender, amount);
+
         return true;
     }
 
-    function increaseAllowance(address spender, uint256 addedValue) external notBlockedCaller notPaused returns (bool) {
-        if (spender == address(0)) revert CancelTransaction();
-        uint256 newAllowance = _allowances[msg.sender][spender] + addedValue;
+    function increaseAllowance(
+        address spender,
+        uint256 addedValue
+    ) external notBlockedCaller notPaused returns (bool) {
+        if (spender == address(0)) {
+            revert CancelTransaction();
+        }
+
+        uint256 newAllowance =
+            _allowances[msg.sender][spender] + addedValue;
+
         _allowances[msg.sender][spender] = newAllowance;
+
         emit Approval(msg.sender, spender, newAllowance);
+
         return true;
     }
 
-    function decreaseAllowance(address spender, uint256 subtractedValue) external notBlockedCaller notPaused returns (bool) {
-        if (spender == address(0)) revert CancelTransaction();
-        uint256 currentAllowance = _allowances[msg.sender][spender];
-        if (currentAllowance < subtractedValue) revert CancelTransaction();
+    function decreaseAllowance(
+        address spender,
+        uint256 subtractedValue
+    ) external notBlockedCaller notPaused returns (bool) {
+        if (spender == address(0)) {
+            revert CancelTransaction();
+        }
+
+        uint256 currentAllowance =
+            _allowances[msg.sender][spender];
+
+        if (currentAllowance < subtractedValue) {
+            revert CancelTransaction();
+        }
+
         uint256 newAllowance;
-        unchecked { newAllowance = currentAllowance - subtractedValue; }
+
+        unchecked {
+            newAllowance = currentAllowance - subtractedValue;
+        }
+
         _allowances[msg.sender][spender] = newAllowance;
+
         emit Approval(msg.sender, spender, newAllowance);
+
         return true;
     }
 
-    function transferFrom(address from, address to, uint256 amount) external notBlockedCaller automaticBotThrottle notPaused returns (bool) {
-        uint256 currentAllowance = _allowances[from][msg.sender];
-        if (currentAllowance < amount) revert CancelTransaction();
+    function transferFrom(
+        address from,
+        address to,
+        uint256 amount
+    )
+        external
+        notBlockedCaller
+        automaticBotThrottle
+        notPaused
+        returns (bool)
+    {
+        uint256 currentAllowance =
+            _allowances[from][msg.sender];
+
+        if (currentAllowance < amount) {
+            revert CancelTransaction();
+        }
 
         bool transferred = _transfer(from, to, amount);
+
         if (!transferred) return false;
 
-        unchecked { _allowances[from][msg.sender] = currentAllowance - amount; }
-        emit Approval(from, msg.sender, _allowances[from][msg.sender]);
+        unchecked {
+            _allowances[from][msg.sender] =
+                currentAllowance - amount;
+        }
+
+        emit Approval(
+            from,
+            msg.sender,
+            _allowances[from][msg.sender]
+        );
+
         return true;
     }
 
-    function _transfer(address from, address to, uint256 amount) internal returns (bool) {
+    function _transfer(
+        address from,
+        address to,
+        uint256 amount
+    ) internal returns (bool) {
         if (from == address(0)) revert CancelTransaction();
+
         if (to == address(0)) revert CancelTransaction();
-        if (_blocked[from]) revert CancelTransaction();
-        if (_blocked[to]) revert CancelTransaction();
-        if (circuitBreakerEnabled[from]) revert CancelTransaction();
-        if (_balances[from] < amount) revert CancelTransaction();
 
-        if (!_enforceCircuitBreaker(from, to, amount)) return false;
+        if (_blocked[from] || _blocked[to]) {
+            revert CancelTransaction();
+        }
 
-        // The balance check above and fixed total supply bound both operations.
+        if (circuitBreakerEnabled[from]) {
+            revert CancelTransaction();
+        }
+
+        if (_balances[from] < amount) {
+            revert CancelTransaction();
+        }
+
+        if (!_enforceCircuitBreaker(from, to, amount)) {
+            return false;
+        }
+
         unchecked {
             _balances[from] -= amount;
             _balances[to] += amount;
         }
+
         emit Transfer(from, to, amount);
+
         return true;
     }
 
@@ -566,41 +889,91 @@ contract ETS1 {
     // =============================================================
 
     function configureUSDC(address token) external onlyOwner {
-        if (token == address(0)) revert CancelTransaction();
-        try IETS1(token).decimals() returns (uint8 tokenDecimals) {
-            if (tokenDecimals == 0 || tokenDecimals > 18) revert CancelTransaction();
+        if (token == address(0)) {
+            revert CancelTransaction();
+        }
+
+        try IETS1(token).decimals() returns (
+            uint8 tokenDecimals
+        ) {
+            if (
+                tokenDecimals == 0 ||
+                tokenDecimals > 18
+            ) {
+                revert CancelTransaction();
+            }
+
             usdcToken = token;
+
             usdcDecimals = tokenDecimals;
+
             emit USDCConfigured(token, tokenDecimals);
+
         } catch {
             revert CancelTransaction();
         }
     }
 
-    function configureNativePriceFeed(address feed, uint256 maxAge) external onlyOwner {
-        if (feed == address(0)) revert CancelTransaction();
-        if (maxAge == 0) revert CancelTransaction();
-        try IETS1PriceFeed(feed).decimals() returns (uint8 feedDecimals) {
-            if (feedDecimals > 18) revert CancelTransaction();
+    function configureNativePriceFeed(
+        address feed,
+        uint256 maxAge
+    ) external onlyOwner {
+        if (feed == address(0) || maxAge == 0) {
+            revert CancelTransaction();
+        }
+
+        try IETS1PriceFeed(feed).decimals() returns (
+            uint8 feedDecimals
+        ) {
+            if (feedDecimals > 18) {
+                revert CancelTransaction();
+            }
+
             nativeUsdPriceFeed = feed;
+
             nativeUsdFeedDecimals = feedDecimals;
+
             nativePriceMaxAge = maxAge;
-            emit NativePriceFeedConfigured(feed, feedDecimals, maxAge);
+
+            emit NativePriceFeedConfigured(
+                feed,
+                feedDecimals,
+                maxAge
+            );
+
         } catch {
             revert CancelTransaction();
         }
     }
 
-    function usdcCostForEons(uint256 eonsAmount) public view returns (uint256) {
-        if (usdcToken == address(0)) revert CancelTransaction();
+    function usdcCostForEons(uint256 eonsAmount)
+        public
+        view
+        returns (uint256)
+    {
+        if (usdcToken == address(0)) {
+            revert CancelTransaction();
+        }
+
         uint256 scale = 10 ** uint256(usdcDecimals);
-        uint256 numerator = eonsAmount * USDC_PRICE_PER_EONS * scale;
-        // Round up so fractional EONS cannot be purchased for zero/underpaid USDC.
-        return (numerator + TOKEN_UNIT - 1) / TOKEN_UNIT;
+
+        uint256 numerator =
+            eonsAmount * USDC_PRICE_PER_EONS * scale;
+
+        return (
+            numerator + TOKEN_UNIT - 1
+        ) / TOKEN_UNIT;
     }
 
-    function quoteNativeForEons(uint256 eonsAmount) public view returns (uint256) {
-        if (nativeUsdPriceFeed == address(0)) revert CancelTransaction();
+    function quoteNativeForEons(uint256 eonsAmount)
+        public
+        view
+        returns (uint256)
+    {
+        if (nativeUsdPriceFeed == address(0)) {
+            revert CancelTransaction();
+        }
+
         uint256 usdcCost = usdcCostForEons(eonsAmount);
 
         (
@@ -612,14 +985,35 @@ contract ETS1 {
         ) = IETS1PriceFeed(nativeUsdPriceFeed).latestRoundData();
 
         if (answer <= 0) revert CancelTransaction();
-        if (updatedAt == 0 || updatedAt > block.timestamp) revert CancelTransaction();
-        if (block.timestamp - updatedAt > nativePriceMaxAge) revert CancelTransaction();
-        if (answeredInRound < roundId) revert CancelTransaction();
 
-        // USDC base units -> USD -> native currency wei.
-        uint256 exponent = uint256(nativeUsdFeedDecimals) + 18 - uint256(usdcDecimals);
-        uint256 numerator = usdcCost * (10 ** exponent);
+        if (
+            updatedAt == 0 ||
+            updatedAt > block.timestamp
+        ) {
+            revert CancelTransaction();
+        }
+
+        if (
+            block.timestamp - updatedAt >
+            nativePriceMaxAge
+        ) {
+            revert CancelTransaction();
+        }
+
+        if (answeredInRound < roundId) {
+            revert CancelTransaction();
+        }
+
+        uint256 exponent =
+            uint256(nativeUsdFeedDecimals) +
+            18 -
+            uint256(usdcDecimals);
+
+        uint256 numerator =
+            usdcCost * (10 ** exponent);
+
         uint256 price = uint256(answer);
+
         return (numerator + price - 1) / price;
     }
 
@@ -635,52 +1029,263 @@ contract ETS1 {
         returns (bool)
     {
         if (amount == 0) revert CancelTransaction();
-        bool moved = _transfer(msg.sender, address(this), amount);
-        if (moved) emit SalesInventoryDeposited(amount);
+
+        bool moved = _transfer(
+            msg.sender,
+            address(this),
+            amount
+        );
+
+        if (moved) {
+            emit SalesInventoryDeposited(amount);
+        }
+
         return moved;
     }
 
-    function withdrawSalesInventory(uint256 amount, address recipient)
+    function withdrawSalesInventory(
+        uint256 amount,
+        address recipient
+    )
         external
         onlyOwner
         notPaused
         returns (bool)
     {
-        if (recipient == address(0)) revert CancelTransaction();
-        if (amount == 0) revert CancelTransaction();
-        bool moved = _transfer(address(this), recipient, amount);
-        if (moved) emit SalesInventoryWithdrawn(recipient, amount);
+        if (
+            recipient == address(0) ||
+            amount == 0
+        ) {
+            revert CancelTransaction();
+        }
+
+        bool moved = _transfer(
+            address(this),
+            recipient,
+            amount
+        );
+
+        if (moved) {
+            emit SalesInventoryWithdrawn(recipient, amount);
+        }
+
         return moved;
     }
 
-    function withdrawUSDCProceeds(address recipient, uint256 amount)
+    // =============================================================
+    // OWNER PROCEEDS WITHDRAWALS
+    // =============================================================
+
+    function withdrawNativeProceeds(uint256 amount)
         external
         onlyOwner
         nonReentrant
         returns (bool)
     {
-        if (recipient == address(0)) revert CancelTransaction();
-        if (amount == 0) revert CancelTransaction();
-        if (usdcToken == address(0)) revert CancelTransaction();
-        _safeTokenTransfer(usdcToken, recipient, amount);
-        emit USDCProceedsWithdrawn(recipient, amount);
+        if (amount == 0) {
+            revert CancelTransaction();
+        }
+
+        uint256 balance = address(this).balance;
+
+        if (balance < totalNativeRefunds) {
+            revert CancelTransaction();
+        }
+
+        uint256 availableProceeds =
+            balance - totalNativeRefunds;
+
+        if (amount > availableProceeds) {
+            revert CancelTransaction();
+        }
+
+        _sendNative(payable(_owner), amount);
+
+        emit NativeProceedsWithdrawn(_owner, amount);
+
         return true;
     }
 
-    function withdrawNativeProceeds(address payable recipient, uint256 amount)
+    function withdrawUSDCProceeds(uint256 amount)
         external
         onlyOwner
         nonReentrant
         returns (bool)
     {
-        if (recipient == address(0)) revert CancelTransaction();
-        if (amount == 0) revert CancelTransaction();
-        if (amount > address(this).balance) revert CancelTransaction();
+        if (
+            amount == 0 ||
+            usdcToken == address(0)
+        ) {
+            revert CancelTransaction();
+        }
 
-        _sendNative(recipient, amount);
-        emit NativeProceedsWithdrawn(recipient, amount);
+        uint256 balance =
+            IETS1(usdcToken).balanceOf(address(this));
+
+        if (balance < totalUSDCRefunds) {
+            revert CancelTransaction();
+        }
+
+        uint256 availableProceeds =
+            balance - totalUSDCRefunds;
+
+        if (amount > availableProceeds) {
+            revert CancelTransaction();
+        }
+
+        _safeTokenTransfer(usdcToken, _owner, amount);
+
+        emit USDCProceedsWithdrawn(_owner, amount);
+
         return true;
     }
+
+    // =============================================================
+    // OTHER PURCHASE REFUND ALLOCATION
+    // =============================================================
+
+    // The owner records refunds for other purchases.
+    // Successfully delivered EONS purchases cannot be refunded here.
+
+    function recordOtherPurchaseRefund(
+        address buyer,
+        address paymentAsset,
+        uint256 amount
+    ) external onlyOwner {
+        if (
+            buyer == address(0) ||
+            amount == 0
+        ) {
+            revert CancelTransaction();
+        }
+
+        if (paymentAsset == address(0)) {
+            uint256 balance = address(this).balance;
+
+            if (balance < totalNativeRefunds) {
+                revert CancelTransaction();
+            }
+
+            uint256 available =
+                balance - totalNativeRefunds;
+
+            if (amount > available) {
+                revert CancelTransaction();
+            }
+
+            pendingNativeRefunds[buyer] += amount;
+
+            totalNativeRefunds += amount;
+
+        } else if (paymentAsset == usdcToken) {
+            if (usdcToken == address(0)) {
+                revert CancelTransaction();
+            }
+
+            uint256 balance =
+                IETS1(usdcToken).balanceOf(address(this));
+
+            if (balance < totalUSDCRefunds) {
+                revert CancelTransaction();
+            }
+
+            uint256 available =
+                balance - totalUSDCRefunds;
+
+            if (amount > available) {
+                revert CancelTransaction();
+            }
+
+            pendingUSDCRefunds[buyer] += amount;
+
+            totalUSDCRefunds += amount;
+
+        } else {
+            revert CancelTransaction();
+        }
+
+        emit RefundCredited(
+            buyer,
+            paymentAsset,
+            amount
+        );
+    }
+
+    // =============================================================
+    // NATIVE REFUND CLAIM
+    // =============================================================
+
+    // Claims remain available while the contract is paused.
+
+    function claimNativeRefund()
+        external
+        nonReentrant
+        returns (bool)
+    {
+        uint256 amount =
+            pendingNativeRefunds[msg.sender];
+
+        if (amount == 0) {
+            revert CancelTransaction();
+        }
+
+        pendingNativeRefunds[msg.sender] = 0;
+
+        totalNativeRefunds -= amount;
+
+        _sendNative(payable(msg.sender), amount);
+
+        emit RefundClaimed(
+            msg.sender,
+            address(0),
+            amount
+        );
+
+        return true;
+    }
+
+    // =============================================================
+    // USDC REFUND CLAIM
+    // =============================================================
+
+    function claimUSDCRefund()
+        external
+        nonReentrant
+        returns (bool)
+    {
+        if (usdcToken == address(0)) {
+            revert CancelTransaction();
+        }
+
+        uint256 amount =
+            pendingUSDCRefunds[msg.sender];
+
+        if (amount == 0) {
+            revert CancelTransaction();
+        }
+
+        pendingUSDCRefunds[msg.sender] = 0;
+
+        totalUSDCRefunds -= amount;
+
+        _safeTokenTransfer(
+            usdcToken,
+            msg.sender,
+            amount
+        );
+
+        emit RefundClaimed(
+            msg.sender,
+            usdcToken,
+            amount
+        );
+
+        return true;
+    }
+
+    // =============================================================
+    // EONS PURCHASE WITH USDC
+    // =============================================================
 
     function buyWithUSDC(uint256 eonsAmount)
         external
@@ -690,25 +1295,74 @@ contract ETS1 {
         nonReentrant
         returns (bool)
     {
-        if (circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
-        if (eonsAmount == 0) revert CancelTransaction();
-        if (usdcToken == address(0)) revert CancelTransaction();
-        uint256 paymentAmount = usdcCostForEons(eonsAmount);
-        if (_balances[address(this)] < eonsAmount) revert CancelTransaction();
+        if (circuitBreakerEnabled[msg.sender]) {
+            revert CancelTransaction();
+        }
 
-        // Move tokens first. If the breaker trips, no payment is collected.
-        if (!_transfer(address(this), msg.sender, eonsAmount)) return false;
+        if (
+            eonsAmount == 0 ||
+            usdcToken == address(0)
+        ) {
+            revert CancelTransaction();
+        }
 
-        uint256 balanceBefore = IETS1(usdcToken).balanceOf(address(this));
-        _safeTokenTransferFrom(usdcToken, msg.sender, address(this), paymentAmount);
-        uint256 balanceAfter = IETS1(usdcToken).balanceOf(address(this));
-        if (!(balanceAfter - balanceBefore == paymentAmount)) revert CancelTransaction();
+        uint256 paymentAmount =
+            usdcCostForEons(eonsAmount);
 
-        _recordPurchase(msg.sender, usdcToken, eonsAmount, paymentAmount);
+        if (_balances[address(this)] < eonsAmount) {
+            revert CancelTransaction();
+        }
+
+        // No payment is collected if token delivery is blocked.
+
+        if (
+            !_transfer(
+                address(this),
+                msg.sender,
+                eonsAmount
+            )
+        ) {
+            return false;
+        }
+
+        uint256 balanceBefore =
+            IETS1(usdcToken).balanceOf(address(this));
+
+        _safeTokenTransferFrom(
+            usdcToken,
+            msg.sender,
+            address(this),
+            paymentAmount
+        );
+
+        uint256 balanceAfter =
+            IETS1(usdcToken).balanceOf(address(this));
+
+        if (
+            balanceAfter < balanceBefore ||
+            balanceAfter - balanceBefore != paymentAmount
+        ) {
+            revert CancelTransaction();
+        }
+
+        _recordPurchase(
+            msg.sender,
+            usdcToken,
+            eonsAmount,
+            paymentAmount
+        );
+
         return true;
     }
 
-    function buyWithNative(uint256 eonsAmount, uint256 maxNativePayment)
+    // =============================================================
+    // EONS PURCHASE WITH NATIVE CURRENCY
+    // =============================================================
+
+    function buyWithNative(
+        uint256 eonsAmount,
+        uint256 maxNativePayment
+    )
         external
         payable
         notBlockedCaller
@@ -717,21 +1371,54 @@ contract ETS1 {
         nonReentrant
         returns (bool)
     {
-        if (circuitBreakerEnabled[msg.sender]) revert CancelTransaction();
-        if (eonsAmount == 0) revert CancelTransaction();
-        if (_balances[address(this)] < eonsAmount) revert CancelTransaction();
-
-        uint256 paymentAmount = quoteNativeForEons(eonsAmount);
-
-        if (paymentAmount > maxNativePayment) revert CancelTransaction();
-
-        // Exact payment is required. Underpayment and overpayment cancel the transaction.
-        if (msg.value != paymentAmount) revert CancelTransaction();
-
-        // If token delivery is blocked, cancel the entire purchase.
-        if (!_transfer(address(this), msg.sender, eonsAmount)) {
+        if (circuitBreakerEnabled[msg.sender]) {
             revert CancelTransaction();
         }
+
+        if (eonsAmount == 0) {
+            revert CancelTransaction();
+        }
+
+        if (_balances[address(this)] < eonsAmount) {
+            revert CancelTransaction();
+        }
+
+        uint256 paymentAmount =
+            quoteNativeForEons(eonsAmount);
+
+        if (paymentAmount > maxNativePayment) {
+            revert CancelTransaction();
+        }
+
+        if (msg.value != paymentAmount) {
+            revert CancelTransaction();
+        }
+
+        // If delivery is prevented by the global circuit breaker,
+        // preserve the automatic pause and reserve the payment
+        // for the buyer instead of reverting the transaction.
+
+        if (
+            !_transfer(
+                address(this),
+                msg.sender,
+                eonsAmount
+            )
+        ) {
+            pendingNativeRefunds[msg.sender] += msg.value;
+
+            totalNativeRefunds += msg.value;
+
+            emit RefundCredited(
+                msg.sender,
+                address(0),
+                msg.value
+            );
+
+            return false;
+        }
+
+        // Successful EONS purchases are final and nonrefundable.
 
         _recordPurchase(
             msg.sender,
@@ -743,22 +1430,71 @@ contract ETS1 {
         return true;
     }
 
-    function _sendNative(address recipient, uint256 amount) internal {
-        (bool success, ) = payable(recipient).call{value: amount}("");
-        if (!success) revert CancelTransaction();
+    // =============================================================
+    // INTERNAL PAYMENT FUNCTIONS
+    // =============================================================
+
+    function _sendNative(
+        address payable recipient,
+        uint256 amount
+    ) internal {
+        (bool success, ) =
+            recipient.call{value: amount}("");
+
+        if (!success) {
+            revert CancelTransaction();
+        }
     }
 
-    function _safeTokenTransfer(address token, address to, uint256 amount) internal {
+    function _safeTokenTransfer(
+        address token,
+        address to,
+        uint256 amount
+    ) internal {
         (bool success, bytes memory data) =
-            token.call(abi.encodeWithSelector(IETS1.transfer.selector, to, amount));
-        if (!success || (data.length != 0 && !abi.decode(data, (bool)))) revert CancelTransaction();
+            token.call(
+                abi.encodeWithSelector(
+                    IETS1.transfer.selector,
+                    to,
+                    amount
+                )
+            );
+
+        if (
+            !success ||
+            (data.length != 0 && !abi.decode(data, (bool)))
+        ) {
+            revert CancelTransaction();
+        }
     }
 
-    function _safeTokenTransferFrom(address token, address from, address to, uint256 amount) internal {
+    function _safeTokenTransferFrom(
+        address token,
+        address from,
+        address to,
+        uint256 amount
+    ) internal {
         (bool success, bytes memory data) =
-            token.call(abi.encodeWithSelector(IETS1.transferFrom.selector, from, to, amount));
-        if (!success || (data.length != 0 && !abi.decode(data, (bool)))) revert CancelTransaction();
+            token.call(
+                abi.encodeWithSelector(
+                    IETS1.transferFrom.selector,
+                    from,
+                    to,
+                    amount
+                )
+            );
+
+        if (
+            !success ||
+            (data.length != 0 && !abi.decode(data, (bool)))
+        ) {
+            revert CancelTransaction();
+        }
     }
+
+    // =============================================================
+    // PURCHASE HISTORY
+    // =============================================================
 
     function _recordPurchase(
         address buyer,
@@ -767,6 +1503,7 @@ contract ETS1 {
         uint256 paymentAmount
     ) internal {
         uint256 purchaseId = _purchases.length;
+
         _purchases.push(
             PurchaseRecord(
                 buyer,
@@ -776,7 +1513,9 @@ contract ETS1 {
                 block.timestamp
             )
         );
+
         _purchasesByBuyer[buyer].push(purchaseId);
+
         emit EONSPurchased(
             buyer,
             paymentAsset,
@@ -786,52 +1525,105 @@ contract ETS1 {
         );
     }
 
-    function getPurchaseCount() external view returns (uint256) {
+    function getPurchaseCount()
+        external
+        view
+        returns (uint256)
+    {
         return _purchases.length;
     }
 
-    function getPurchase(uint256 index) external view returns (PurchaseRecord memory) {
-        if (index >= _purchases.length) revert CancelTransaction();
+    function getPurchase(uint256 index)
+        external
+        view
+        returns (PurchaseRecord memory)
+    {
+        if (index >= _purchases.length) {
+            revert CancelTransaction();
+        }
+
         return _purchases[index];
     }
 
-    function getPurchasesPaginated(uint256 offset, uint256 limit)
+    function getPurchasesPaginated(
+        uint256 offset,
+        uint256 limit
+    )
         external
         view
         returns (PurchaseRecord[] memory result)
     {
-        if (offset > _purchases.length) revert CancelTransaction();
-        uint256 remaining = _purchases.length - offset;
-        uint256 count = limit < remaining ? limit : remaining;
+        if (offset > _purchases.length) {
+            revert CancelTransaction();
+        }
+
+        uint256 remaining =
+            _purchases.length - offset;
+
+        uint256 count =
+            limit < remaining ? limit : remaining;
+
         result = new PurchaseRecord[](count);
+
         for (uint256 i; i < count;) {
             result[i] = _purchases[offset + i];
-            unchecked { ++i; }
+
+            unchecked {
+                ++i;
+            }
         }
     }
 
-    function getPurchasesForBuyer(address buyer) external view returns (PurchaseRecord[] memory result) {
-        uint256[] storage indexes = _purchasesByBuyer[buyer];
-        result = new PurchaseRecord[](indexes.length);
-        for (uint256 i; i < indexes.length;) {
-            result[i] = _purchases[indexes[i]];
-            unchecked { ++i; }
-        }
-    }
-
-    function getPurchasesForBuyerPaginated(address buyer, uint256 offset, uint256 limit)
+    function getPurchasesForBuyer(address buyer)
         external
         view
         returns (PurchaseRecord[] memory result)
     {
-        uint256[] storage indexes = _purchasesByBuyer[buyer];
-        if (offset > indexes.length) revert CancelTransaction();
-        uint256 remaining = indexes.length - offset;
-        uint256 count = limit < remaining ? limit : remaining;
+        uint256[] storage indexes =
+            _purchasesByBuyer[buyer];
+
+        result = new PurchaseRecord[](indexes.length);
+
+        for (uint256 i; i < indexes.length;) {
+            result[i] = _purchases[indexes[i]];
+
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    function getPurchasesForBuyerPaginated(
+        address buyer,
+        uint256 offset,
+        uint256 limit
+    )
+        external
+        view
+        returns (PurchaseRecord[] memory result)
+    {
+        uint256[] storage indexes =
+            _purchasesByBuyer[buyer];
+
+        if (offset > indexes.length) {
+            revert CancelTransaction();
+        }
+
+        uint256 remaining =
+            indexes.length - offset;
+
+        uint256 count =
+            limit < remaining ? limit : remaining;
+
         result = new PurchaseRecord[](count);
+
         for (uint256 i; i < count;) {
-            result[i] = _purchases[indexes[offset + i]];
-            unchecked { ++i; }
+            result[i] =
+                _purchases[indexes[offset + i]];
+
+            unchecked {
+                ++i;
+            }
         }
     }
 
@@ -843,44 +1635,93 @@ contract ETS1 {
         return _owner;
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner == address(0)) revert CancelTransaction();
-        if (newOwner == _owner) revert CancelTransaction();
+    function transferOwnership(address newOwner)
+        external
+        onlyOwner
+    {
+        if (
+            newOwner == address(0) ||
+            newOwner == _owner
+        ) {
+            revert CancelTransaction();
+        }
+
         pendingOwner = newOwner;
-        emit OwnershipTransferStarted(_owner, newOwner);
+
+        emit OwnershipTransferStarted(
+            _owner,
+            newOwner
+        );
     }
 
     function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert CancelTransaction();
+        if (msg.sender != pendingOwner) {
+            revert CancelTransaction();
+        }
+
         address previousOwner = _owner;
+
         _owner = msg.sender;
+
         pendingOwner = address(0);
-        emit OwnershipTransferred(previousOwner, msg.sender);
+
+        emit OwnershipTransferred(
+            previousOwner,
+            msg.sender
+        );
     }
 
     function renounceOwnership() external onlyOwner {
-        if (paused || circuitBreakerTripped) revert CancelTransaction();
-        if (pendingOwner != address(0)) revert CancelTransaction();
+        if (
+            paused ||
+            circuitBreakerTripped ||
+            pendingOwner != address(0)
+        ) {
+            revert CancelTransaction();
+        }
+
         address previousOwner = _owner;
+
         _owner = address(0);
-        emit OwnershipTransferred(previousOwner, address(0));
+
+        emit OwnershipTransferred(
+            previousOwner,
+            address(0)
+        );
     }
 
     function pause() external onlyOwner {
-        if (paused) revert CancelTransaction();
+        if (paused) {
+            revert CancelTransaction();
+        }
+
         paused = true;
+
         emit Paused(msg.sender);
     }
 
     function unpause() external onlyOwner {
-        if (!paused) revert CancelTransaction();
-        if (circuitBreakerTripped) revert CancelTransaction();
+        if (
+            !paused ||
+            circuitBreakerTripped
+        ) {
+            revert CancelTransaction();
+        }
+
         paused = false;
+
         emit Unpaused(msg.sender);
     }
 
-    function setContentHash(bytes32 newHash) external onlyOwner {
-        emit ContentHashUpdated(contentHash, newHash);
+    function setContentHash(bytes32 newHash)
+        external
+        onlyOwner
+    {
+        emit ContentHashUpdated(
+            contentHash,
+            newHash
+        );
+
         contentHash = newHash;
     }
 }
