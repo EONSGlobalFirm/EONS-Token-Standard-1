@@ -318,5 +318,3 @@ contract ETS1 {
 
         emit PersonalCircuitBreakerDisabled(msg.sender);
     }
-
-    // =============================================================
