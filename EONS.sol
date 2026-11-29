@@ -331,4 +331,3 @@ contract ETS1 {
         circuitBreakerEnabled[msg.sender] = false;
 
         emit PersonalCircuitBreakerDisabled(msg.sender);
-    }
