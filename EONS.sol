@@ -173,7 +173,7 @@ contract ETS1 {
     }
 
     // =============================================================
-    // ERC-20 TOKEN FUNCTIONS
+    // // ETS-1 CORE ASSET FUNCTIONS
     // =============================================================
 
     function owner() external view returns (address) {
