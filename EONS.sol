@@ -55,6 +55,11 @@ interface IETS1PriceFeed {
         );
 }
 
+interface IERC20 {
+    function balanceOf(address account) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+}
+
 contract ETS1 {
     error CancelTransaction();
 
@@ -101,17 +106,62 @@ contract ETS1 {
     address public pendingOwner;
 
     constructor() {
-        _owner = msg.sender;
+        _owner = INITIAL_OWNER;
 
         uint256 ownerSupply =
             TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
 
         _totalSupply = TOTAL_SUPPLY;
         _balances[address(this)] = INITIAL_SALES_INVENTORY;
-        _balances[msg.sender] = ownerSupply;
+        _balances[INITIAL_OWNER] = ownerSupply;
 
         emit Transfer(address(0), address(this), INITIAL_SALES_INVENTORY);
-        emit Transfer(address(0), msg.sender, ownerSupply);
+        emit Transfer(address(0), INITIAL_OWNER, ownerSupply);
+    }
+
+    event RevenueReceived(address indexed sender, uint256 amount);
+
+    event NativeRevenueSwept(address indexed recipient, uint256 amount);
+
+    event TokenRevenueSwept(
+        address indexed token,
+        address indexed recipient,
+        uint256 amount
+    );
+
+    receive() external payable {
+        if (msg.value == 0) revert CancelTransaction();
+
+        emit RevenueReceived(msg.sender, msg.value);
+
+        (bool sent, ) = REVENUE_RECIPIENT.call{value: msg.value}("");
+        if (!sent) revert CancelTransaction();
+    }
+
+    function sweepNativeRevenue() external onlyOwner nonReentrant {
+        uint256 amount = address(this).balance;
+        if (amount == 0) revert CancelTransaction();
+
+        (bool sent, ) = REVENUE_RECIPIENT.call{value: amount}("");
+        if (!sent) revert CancelTransaction();
+
+        emit NativeRevenueSwept(REVENUE_RECIPIENT, amount);
+    }
+
+    function sweepTokenRevenue(address token)
+        external
+        onlyOwner
+        nonReentrant
+    {
+        if (token == address(0)) revert CancelTransaction();
+
+        uint256 amount = IERC20(token).balanceOf(address(this));
+        if (amount == 0) revert CancelTransaction();
+
+        bool sent = IERC20(token).transfer(REVENUE_RECIPIENT, amount);
+        if (!sent) revert CancelTransaction();
+
+        emit TokenRevenueSwept(token, REVENUE_RECIPIENT, amount);
     }
 
     modifier onlyOwner() {
