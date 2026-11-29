@@ -59,39 +59,35 @@ interface IETS1Token is IETS1 {
     function owner() external view returns (address);
     function pendingOwner() external view returns (address);
     function paused() external view returns (bool);
+    function pause() external;
+    function unpause() external;
     function circuitBreakerEnabled(address account) external view returns (bool);
+    function enableCircuitBreaker() external;
+    function disableCircuitBreaker() external;
+    function blockBot(address account) external;
+    function unblockBot(address account) external;
+    function isBotBlocked(address account) external view returns (bool);
+    function blockAddress(address account) external;
+    function unblockAddress(address account) external;
+    function isBlocked(address account) external view returns (bool);
     function botActivity(address account)
         external
         view
         returns (uint256 windowStart, uint256 calls, uint256 callsRemaining);
 }
 
-interface IETS1PriceFeed {
-    function decimals() external view returns (uint8);
-
-    function latestRoundData()
-        external
-        view
-        returns (
-            uint80 roundId,
-            int256 answer,
-            uint256 startedAt,
-            uint256 updatedAt,
-            uint80 answeredInRound
-        );
-}
-
-contract ETS1 {
+contract ETS1 is IETS1Token {
     error CancelTransaction();
 
-    string public constant name = "EONS";
-    string public constant symbol = "E";
-    string public constant standard = "ETS-1";
-    string public constant version = "1.0";
+    string public constant override name = "EONS";
+    string public constant override symbol = "E";
+    string public constant override standard = "ETS-1";
+    string public constant override version = "1.0";
 
     function metadata()
         external
         pure
+        override
         returns (
             string memory name_,
             string memory standard_,
@@ -112,10 +108,6 @@ contract ETS1 {
         100_000_000 * 10 ** 18;
 
     uint256 private _totalSupply;
-
-    uint256 public constant USDC_PRICE_PER_EONS = 2;
-
-    uint256 private constant TOKEN_UNIT = 10 ** 18;
 
     bytes32 public contentHash;
 
@@ -138,7 +130,7 @@ contract ETS1 {
 
     address private _owner;
 
-    address public pendingOwner;
+    address public override pendingOwner;
 
     constructor() {
         _owner = INITIAL_OWNER;
@@ -188,15 +180,15 @@ contract ETS1 {
     }
 
     modifier notBlockedCaller() {
-        if (_blocked[msg.sender]) revert CancelTransaction();
+        if (_isBlocked(msg.sender)) revert CancelTransaction();
         _;
     }
 
     // =============================================================
-    // ERC-20 TOKEN FUNCTIONS
+    // ETS-1 CORE ASSET FUNCTIONS
     // =============================================================
 
-    function owner() external view returns (address) {
+    function owner() external view override returns (address) {
         return _owner;
     }
 
@@ -224,21 +216,22 @@ contract ETS1 {
         pendingOwner = address(0);
     }
 
-    function totalSupply() external view returns (uint256) {
+    function totalSupply() external view override returns (uint256) {
         return _totalSupply;
     }
 
-    function decimals() external pure returns (uint8) {
+    function decimals() external pure override returns (uint8) {
         return 18;
     }
 
-    function balanceOf(address account) external view returns (uint256) {
+    function balanceOf(address account) external view override returns (uint256) {
         return _balances[account];
     }
 
     function allowance(address account, address spender)
         external
         view
+        override
         returns (uint256)
     {
         return _allowances[account][spender];
@@ -249,6 +242,7 @@ contract ETS1 {
         notPaused
         notBlockedCaller
         automaticBotThrottle
+        override
         returns (bool)
     {
         if (spender == address(0)) revert CancelTransaction();
@@ -262,6 +256,7 @@ contract ETS1 {
         notPaused
         notBlockedCaller
         automaticBotThrottle
+        override
         returns (bool)
     {
         _transfer(msg.sender, to, amount);
@@ -273,12 +268,13 @@ contract ETS1 {
         notPaused
         notBlockedCaller
         automaticBotThrottle
+        override
         returns (bool)
     {
         if (circuitBreakerEnabled[from] || circuitBreakerEnabled[msg.sender]) {
             revert CancelTransaction();
         }
-        if (_blocked[from] || _blocked[to] || _blocked[msg.sender]) {
+        if (_isBlocked(from) || _isBlocked(to) || _isBlocked(msg.sender)) {
             revert CancelTransaction();
         }
 
@@ -295,7 +291,7 @@ contract ETS1 {
 
     function _transfer(address from, address to, uint256 amount) internal {
         if (from == address(0) || to == address(0)) revert CancelTransaction();
-        if (_blocked[from] || _blocked[to]) revert CancelTransaction();
+        if (_isBlocked(from) || _isBlocked(to)) revert CancelTransaction();
         if (circuitBreakerEnabled[from]) revert CancelTransaction();
         if (_balances[from] < amount) revert CancelTransaction();
 
@@ -347,6 +343,7 @@ contract ETS1 {
     function botActivity(address account)
         external
         view
+        override
         returns (
             uint256 windowStart,
             uint256 calls,
@@ -399,7 +396,7 @@ contract ETS1 {
     // CONTRACT STATE / EVENTS
     // =============================================================
 
-    bool public paused;
+    bool public override paused;
 
     event Transfer(address indexed from, address indexed to, uint256 value);
 
@@ -430,13 +427,13 @@ contract ETS1 {
         bytes32 indexed newHash
     );
 
-    function pause() external onlyOwner {
+    function pause() external override onlyOwner {
         if (paused) revert CancelTransaction();
         paused = true;
         emit Paused(msg.sender);
     }
 
-    function unpause() external onlyOwner {
+    function unpause() external override onlyOwner {
         if (!paused) revert CancelTransaction();
         paused = false;
         emit Unpaused(msg.sender);
@@ -476,66 +473,85 @@ contract ETS1 {
     // ADDRESS BLOCKLIST
     // =============================================================
 
-    mapping(address => bool) private _blocked;
+    mapping(address => bool) private _blockedAddresses;
+
+    mapping(address => bool) private _blockedBots;
 
     event AddressBlocked(address indexed account);
 
     event AddressUnblocked(address indexed account);
 
-    function blockAddress(address account) external onlyOwner {
-        _setAddressBlocked(account, true);
+    function blockAddress(address account) external override onlyOwner {
+        _setBlockedAddress(account, true);
         emit AddressBlocked(account);
     }
 
-    function unblockAddress(address account) external onlyOwner {
-        _setAddressBlocked(account, false);
+    function unblockAddress(address account) external override onlyOwner {
+        _setBlockedAddress(account, false);
         emit AddressUnblocked(account);
     }
 
     function isBlocked(address account)
         external
         view
+        override
         returns (bool)
     {
-        return _blocked[account];
+        return _blockedAddresses[account];
     }
 
-    function blockBot(address account) external onlyOwner {
-        _setAddressBlocked(account, true);
-        emit AddressBlocked(account);
+    function blockBot(address account) external override onlyOwner {
+        _setBlockedBot(account, true);
+        emit BotBlocked(account);
     }
 
-    function unblockBot(address account) external onlyOwner {
-        _setAddressBlocked(account, false);
-        emit AddressUnblocked(account);
+    function unblockBot(address account) external override onlyOwner {
+        _setBlockedBot(account, false);
+        emit BotUnblocked(account);
     }
 
     function isBotBlocked(address account)
         external
         view
+        override
         returns (bool)
     {
-        return _blocked[account];
+        return _blockedBots[account];
     }
 
-    function _setAddressBlocked(
+    event BotBlocked(address indexed account);
+
+    event BotUnblocked(address indexed account);
+
+    function _setBlockedAddress(
         address account,
         bool blocked
     ) internal {
         if (account == address(0)) revert CancelTransaction();
 
-        if (_blocked[account] == blocked) {
+        if (_blockedAddresses[account] == blocked) {
             revert CancelTransaction();
         }
 
-        _blocked[account] = blocked;
+        _blockedAddresses[account] = blocked;
+    }
+
+    function _setBlockedBot(address account, bool blocked) internal {
+        if (account == address(0)) revert CancelTransaction();
+        if (_blockedBots[account] == blocked) revert CancelTransaction();
+
+        _blockedBots[account] = blocked;
+    }
+
+    function _isBlocked(address account) internal view returns (bool) {
+        return _blockedAddresses[account] || _blockedBots[account];
     }
 
     // =============================================================
     // PERSONAL CIRCUIT BREAKER
     // =============================================================
 
-    mapping(address => bool) public circuitBreakerEnabled;
+    mapping(address => bool) public override circuitBreakerEnabled;
 
     event PersonalCircuitBreakerEnabled(address indexed account);
 
@@ -545,6 +561,7 @@ contract ETS1 {
         external
         notBlockedCaller
         automaticBotThrottle
+        override
     {
         if (circuitBreakerEnabled[msg.sender]) {
             revert CancelTransaction();
@@ -559,6 +576,7 @@ contract ETS1 {
         external
         notBlockedCaller
         automaticBotThrottle
+        override
     {
         if (!circuitBreakerEnabled[msg.sender]) {
             revert CancelTransaction();
