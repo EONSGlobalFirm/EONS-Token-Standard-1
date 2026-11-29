@@ -34,6 +34,14 @@ interface IETS1 {
     function symbol() external view returns (string memory);
     function standard() external view returns (string memory);
     function version() external view returns (string memory);
+    function metadata()
+        external
+        pure
+        returns (
+            string memory name_,
+            string memory standard_,
+            string memory version_
+        );
     function transfer(address to, uint256 amount) external returns (bool);
     function transferFrom(address from, address to, uint256 amount) external returns (bool);
     function approve(address spender, uint256 amount) external returns (bool);
@@ -80,6 +88,18 @@ contract ETS1 {
     string public constant symbol = "E";
     string public constant standard = "ETS-1";
     string public constant version = "1.0";
+
+    function metadata()
+        external
+        pure
+        returns (
+            string memory name_,
+            string memory standard_,
+            string memory version_
+        )
+    {
+        return ("EONS", "ETS-1", "1.0");
+    }
 
     // =============================================================
     // TOKEN DATA
@@ -173,7 +193,7 @@ contract ETS1 {
     }
 
     // =============================================================
-    // // ETS-1 CORE ASSET FUNCTIONS
+    // ERC-20 TOKEN FUNCTIONS
     // =============================================================
 
     function owner() external view returns (address) {
