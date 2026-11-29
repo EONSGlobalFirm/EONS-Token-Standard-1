@@ -92,6 +92,20 @@ contract ETS1 {
 
     address public pendingOwner;
 
+    constructor() {
+        _owner = INITIAL_OWNER;
+
+        uint256 ownerSupply =
+            TOTAL_SUPPLY - INITIAL_SALES_INVENTORY;
+
+        _totalSupply = TOTAL_SUPPLY;
+        _balances[address(this)] = INITIAL_SALES_INVENTORY;
+        _balances[INITIAL_OWNER] = ownerSupply;
+
+        emit Transfer(address(0), address(this), INITIAL_SALES_INVENTORY);
+        emit Transfer(address(0), INITIAL_OWNER, ownerSupply);
+    }
+
     modifier onlyOwner() {
         if (msg.sender != _owner) revert CancelTransaction();
         _;
