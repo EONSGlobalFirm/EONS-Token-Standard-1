@@ -3,8 +3,7 @@ pragma solidity ^0.8.34;
 
 /**
  * @title ETS-1 — EONS Token Standard 1
- * @author Katascha White
- * @email Katascha.white@outlook.com
+ * @author Katascha White Katascha.white@outlook.com
  *
  * EONS GLOBAL FIRM CONTRACT
  * Copyright (c) 2026 Katascha White
